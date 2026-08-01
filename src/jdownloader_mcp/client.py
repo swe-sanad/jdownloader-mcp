@@ -1,0 +1,401 @@
+"""Testable core: a thin wrapper over myjdapi that manages the My.JDownloader
+connection/device and exposes the download lifecycle as plain JSON-able dicts.
+
+Kept separate from the MCP glue (server.py) on purpose: inject a fake device via
+the `connector` seam to unit-test the API mapping without a live JDownloader.
+"""
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import myjdapi
+import requests
+from myjdapi import (
+    MYJDConnectionException,
+    MYJDDeviceNotFoundException,
+    MYJDException,
+)
+
+APP_KEY = "jdownloader-mcp"
+
+# JD download-link priorities, most→least urgent (JD core also accepts these).
+PRIORITIES = ("HIGHEST", "HIGHER", "HIGH", "DEFAULT", "LOWER", "LOWEST")
+
+
+class JDError(Exception):
+    """User-facing error surfaced by a tool (clean message, no traceback)."""
+
+
+def _ids(x: Any) -> list[str]:
+    """Normalize None | id | list-of-ids into list[str] of JD UUIDs."""
+    if x is None:
+        return []
+    if isinstance(x, (list, tuple)):
+        return [str(i) for i in x]
+    return [str(x)]
+
+
+def _pct(loaded: Any, total: Any) -> float:
+    try:
+        loaded, total = float(loaded or 0), float(total or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    # total <= 0 covers JD's unknown-size cases (0, or -1 sentinel).
+    return round(100.0 * loaded / total, 1) if total > 0 else 0.0
+
+
+class JDClient:
+    """Owns one My.JDownloader connection + device handle.
+
+    Lazily connects on first use and, if the relay drops the session mid-call,
+    reconnects once and retries. `connector` is the myjdapi factory (swapped for
+    a stub in tests).
+    """
+
+    def __init__(
+        self,
+        email: str,
+        password: str,
+        device_name: str,
+        connector: Any = myjdapi.Myjdapi,
+    ) -> None:
+        self._email = email
+        self._password = password
+        self._device_name = device_name
+        self._connector = connector
+        self._jd: Any = None
+        self._device: Any = None
+
+    # ---- connection ---------------------------------------------------------
+    def connect(self) -> Any:
+        jd = self._connector()
+        jd.set_app_key(APP_KEY)
+        try:
+            jd.connect(self._email, self._password)
+            jd.update_devices()
+            device = jd.get_device(device_name=self._device_name)
+        except MYJDDeviceNotFoundException as exc:
+            names = _device_names(jd)
+            raise JDError(
+                f"Device {self._device_name!r} not found in this My.JDownloader "
+                f"account. Available: {names or '(none online)'}."
+            ) from exc
+        except (MYJDException, requests.exceptions.RequestException) as exc:
+            # RequestException: myjdapi's GET path (connect/listdevices) is
+            # unguarded, so a relay/network failure surfaces as a raw requests
+            # error rather than a MYJDException. Wrap both into a clean JDError.
+            raise JDError(
+                f"Could not connect to My.JDownloader: {exc}. Check "
+                "MYJD_EMAIL / MYJD_PASSWORD and that JDownloader is running."
+            ) from exc
+        self._jd, self._device = jd, device
+        return device
+
+    @property
+    def device(self) -> Any:
+        if self._device is None:
+            self.connect()
+        return self._device
+
+    def _call(self, namespace: str, method: str, *args: Any) -> Any:
+        """Invoke device.<namespace>.<method>(*args), reconnecting once on drop."""
+        def run() -> Any:
+            return getattr(getattr(self.device, namespace), method)(*args)
+
+        try:
+            return run()
+        except MYJDConnectionException:
+            self._device = None  # force a fresh connect
+            self.connect()
+            return run()
+
+    # ---- add ----------------------------------------------------------------
+    def add_links(
+        self,
+        urls: list[str],
+        package: str | None = None,
+        destination_folder: str | None = None,
+        priority: str = "DEFAULT",
+        extract_password: str | None = None,
+        download_password: str | None = None,
+        autostart: bool = False,
+    ) -> Any:
+        params = [{
+            "autostart": autostart,
+            "links": "\n".join(urls),
+            "packageName": package,
+            "extractPassword": extract_password,
+            "priority": priority,
+            "downloadPassword": download_password,
+            "destinationFolder": destination_folder,
+            "overwritePackagizerRules": False,
+        }]
+        return self._call("linkgrabber", "add_links", params)
+
+    def add_container(self, container_type: str, content: str) -> Any:
+        return self._call("linkgrabber", "add_container", container_type, content)
+
+    # ---- inspect ------------------------------------------------------------
+    def list_linkgrabber(self) -> dict:
+        packages = self._call("linkgrabber", "query_packages", [{
+            "bytesTotal": True, "childCount": True, "enabled": True,
+            "hosts": True, "priority": True, "saveTo": True, "status": True,
+            "availableOnlineCount": True, "availableOfflineCount": True,
+            "maxResults": -1, "startAt": 0,
+        }]) or []
+        links = self._call("linkgrabber", "query_links", [{
+            "bytesTotal": True, "status": True, "enabled": True, "host": True,
+            "url": True, "availability": True, "priority": True,
+            "maxResults": -1, "startAt": 0,
+        }]) or []
+        return {
+            "collecting": bool(self._call("linkgrabber", "is_collecting")),
+            "packages": packages,
+            "links": links,
+        }
+
+    def list_downloads(self) -> dict:
+        packages = self._call("downloads", "query_packages", [{
+            "bytesLoaded": True, "bytesTotal": True, "childCount": True,
+            "enabled": True, "eta": True, "finished": True, "hosts": True,
+            "priority": True, "running": True, "saveTo": True, "speed": True,
+            "status": True, "maxResults": -1, "startAt": 0,
+        }]) or []
+        for p in packages:
+            p["progress_pct"] = _pct(p.get("bytesLoaded"), p.get("bytesTotal"))
+        return {"packages": packages}
+
+    def status(self) -> dict:
+        return {
+            "state": self._call("downloadcontroller", "get_current_state"),
+            "speed_bps": self._call("downloadcontroller", "get_speed_in_bytes"),
+        }
+
+    def wait_for(self, package_id: str, timeout_s: int = 60) -> dict:
+        """Bounded poll of one download package (hard-capped at 120s).
+
+        Returns one of: finished / failed / stalled / still_running / not_found.
+        - finished, failed, stalled are TERMINAL — stop re-polling.
+        - still_running means it's actively progressing — re-call to keep waiting.
+        'stalled' is returned when the window elapses with the package idle (not
+        running) and zero progress — i.e. it's waiting on a captcha / reconnect /
+        limit / all-offline links; re-call only if you expect that to clear.
+        This stops a caller from re-polling a dead download forever.
+        """
+        deadline = time.monotonic() + min(max(int(timeout_s), 0), 120)
+        want = str(package_id)
+        start_loaded: float | None = None
+        while True:
+            pkg = next((p for p in self.list_downloads()["packages"]
+                        if str(p.get("uuid")) == want), None)
+            if pkg is None:
+                return {"state": "not_found", "package_id": want}
+            if pkg.get("finished"):
+                return {"state": "finished", "package": pkg}
+            if "error" in str(pkg.get("status", "")).lower():
+                return {"state": "failed", "package": pkg}
+            loaded = float(pkg.get("bytesLoaded") or 0)
+            if start_loaded is None:
+                start_loaded = loaded
+            if time.monotonic() >= deadline:
+                # ponytail: stall = idle + no progress this window. Good enough to
+                # stop re-polling a dead download; per-link offline detection would
+                # be more precise but costs a query_links call per poll.
+                stalled = not pkg.get("running") and loaded <= start_loaded
+                return {"state": "stalled" if stalled else "still_running",
+                        "package": pkg}
+            time.sleep(2)
+
+    # ---- transition & run ---------------------------------------------------
+    def move_to_downloads(
+        self, package_ids: Any = None, link_ids: Any = None
+    ) -> Any:
+        return self._call(
+            "linkgrabber", "move_to_downloadlist", _ids(link_ids), _ids(package_ids)
+        )
+
+    def control_downloads(self, action: str) -> dict:
+        a = action.lower()
+        if a in ("start", "resume"):
+            self._call("downloadcontroller", "start_downloads")
+        elif a == "stop":
+            self._call("downloadcontroller", "stop_downloads")
+        elif a == "pause":
+            self._call("downloadcontroller", "pause_downloads", True)
+        else:
+            raise JDError(
+                f"Unknown action {action!r}. Use start | stop | pause | resume."
+            )
+        return {"action": a, "ok": True}
+
+    def force_start(self, package_ids: Any = None, link_ids: Any = None) -> Any:
+        return self._call(
+            "downloadcontroller", "force_download", _ids(link_ids), _ids(package_ids)
+        )
+
+    def set_priority(
+        self,
+        priority: str,
+        stage: str = "linkgrabber",
+        package_ids: Any = None,
+        link_ids: Any = None,
+    ) -> Any:
+        if priority not in PRIORITIES:
+            raise JDError(
+                f"Unknown priority {priority!r}. One of: {', '.join(PRIORITIES)}."
+            )
+        if stage == "linkgrabber":
+            return self._call(
+                "linkgrabber", "set_priority",
+                priority, _ids(link_ids), _ids(package_ids),
+            )
+        # Downloads-list priority isn't wrapped by myjdapi → raw action.
+        return self.raw_action(
+            "/downloadsV2/setPriority",
+            [priority, _ids(link_ids), _ids(package_ids)],
+        )
+
+    def set_enabled(
+        self,
+        enabled: bool,
+        stage: str = "downloads",
+        package_ids: Any = None,
+        link_ids: Any = None,
+    ) -> Any:
+        ns = _stage_ns(stage)
+        return self._call(
+            ns, "set_enabled", bool(enabled), _ids(link_ids), _ids(package_ids)
+        )
+
+    # ---- directories --------------------------------------------------------
+    def get_directories(self, package_ids: Any = None) -> dict:
+        pkgs = self._call("downloads", "query_packages", [{
+            "saveTo": True, "packageUUIDs": _ids(package_ids), "maxResults": -1,
+        }]) or []
+        return {
+            "packages": [
+                {"uuid": p.get("uuid"), "name": p.get("name"),
+                 "save_to": p.get("saveTo")}
+                for p in pkgs
+            ],
+            "default_download_folder": self._config_get(
+                "org.jdownloader.settings.GeneralSettings",
+                "DefaultDownloadFolder",
+            ),
+            "extraction": self._extraction_info(),
+        }
+
+    def set_download_dir(self, directory: str, package_ids: Any) -> Any:
+        return self._call(
+            "downloads", "set_dl_location", directory, _ids(package_ids)
+        )
+
+    def set_extraction(
+        self,
+        enabled: bool | None = None,
+        custom_path: str | None = None,
+    ) -> dict:
+        """Toggle the extraction extension and/or set a custom extract path.
+
+        The enable/disable path is confirmed against the installed myjdapi. The
+        `custom_path` keys (CustomExtractionPath / CustomExtractionPathEnabled)
+        are UNVERIFIED against this JD build — if they don't match, config.set
+        surfaces a clean error. Confirm real keys via `raw_action` on
+        /config/list, then adjust. Other settings (auto-extract, delete-after)
+        vary by build — reach them via `raw_action`.
+        """
+        ext_id = self._extraction_ext_id()
+        changed: dict[str, Any] = {}
+        if enabled is not None and ext_id:
+            self._call("extensions", "setEnabled", ext_id, bool(enabled))
+            changed["enabled"] = bool(enabled)
+        cfg = "org.jdownloader.extensions.extraction.ExtractionConfig"
+        if custom_path is not None:
+            self._config_set(cfg, "CustomExtractionPath", custom_path)
+            self._config_set(cfg, "CustomExtractionPathEnabled", True)
+            changed["custom_path"] = custom_path
+        return {"changed": changed, "extraction": self._extraction_info()}
+
+    # ---- finish -------------------------------------------------------------
+    def remove(
+        self,
+        stage: str = "downloads",
+        package_ids: Any = None,
+        link_ids: Any = None,
+        from_disk: bool = False,
+    ) -> Any:
+        ns = _stage_ns(stage)
+        if from_disk and ns == "downloads":
+            return self._call(
+                "downloads", "cleanup",
+                "DELETE_ALL", "REMOVE_LINKS_AND_DELETE_FILES", "SELECTED",
+                _ids(link_ids), _ids(package_ids),
+            )
+        return self._call(ns, "remove_links", _ids(link_ids), _ids(package_ids))
+
+    def reset(self, package_ids: Any = None, link_ids: Any = None) -> Any:
+        return self._call(
+            "downloads", "reset_links", _ids(link_ids), _ids(package_ids)
+        )
+
+    # ---- escape hatch -------------------------------------------------------
+    def raw_action(
+        self, path: str, params: Any = None, http_action: str = "POST"
+    ) -> Any:
+        """Call any JD API endpoint directly (premium accounts, captcha,
+        reconnect, speed-limit, downloads-list priority, ...)."""
+        return self.device.action(path, params if params is not None else [],
+                                  http_action)
+
+    # ---- config / extraction helpers ---------------------------------------
+    def _config_get(self, interface: str, key: str) -> Any:
+        try:
+            return self._call("config", "get", interface, None, key)
+        except MYJDException:
+            return None
+
+    def _config_set(self, interface: str, key: str, value: Any) -> Any:
+        return self._call("config", "set", interface, None, key, value)
+
+    def _extraction_ext_id(self) -> str | None:
+        try:
+            exts = self._call("extensions", "list", [{
+                "id": True, "name": True, "installed": True, "enabled": True,
+            }]) or []
+        except MYJDException:
+            return None
+        for e in exts:
+            blob = f"{e.get('id', '')}{e.get('name', '')}".lower()
+            if "extraction" in blob:
+                return e.get("id")
+        return None
+
+    def _extraction_info(self) -> dict:
+        ext_id = self._extraction_ext_id()
+        cfg = "org.jdownloader.extensions.extraction.ExtractionConfig"
+        return {
+            "extension_id": ext_id,
+            "enabled": bool(self._call("extensions", "isEnabled", ext_id))
+            if ext_id else False,
+            "custom_path": self._config_get(cfg, "CustomExtractionPath"),
+            "custom_path_enabled": self._config_get(
+                cfg, "CustomExtractionPathEnabled"),
+            # These config keys are guessed; None may mean "unset" OR "wrong key".
+            "custom_path_keys_unverified": True,
+        }
+
+
+def _stage_ns(stage: str) -> str:
+    if stage == "linkgrabber":
+        return "linkgrabber"
+    if stage == "downloads":
+        return "downloads"
+    raise JDError(f"Unknown stage {stage!r}. Use 'linkgrabber' or 'downloads'.")
+
+
+def _device_names(jd: Any) -> list[str]:
+    try:
+        return [d.get("name") for d in (jd.list_devices() or [])]
+    except MYJDException:
+        return []

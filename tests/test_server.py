@@ -1,0 +1,84 @@
+"""Tests for the MCP glue: env handling, the error guard, tool registration."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+import requests
+
+import jdownloader_mcp.server as server
+from jdownloader_mcp.client import JDError
+from myjdapi import MYJDException
+
+EXPECTED_TOOLS = {
+    "add_links", "add_container",
+    "list_linkgrabber", "list_downloads", "status", "wait_for",
+    "move_to_downloads", "control_downloads", "force_start",
+    "set_priority", "set_enabled",
+    "get_directories", "set_download_dir", "set_extraction",
+    "remove", "reset",
+    "raw_action",
+}
+
+
+def test_all_tools_registered():
+    names = {t.name for t in asyncio.run(server.mcp.list_tools())}
+    assert names == EXPECTED_TOOLS
+
+
+def test_get_client_missing_env_raises(monkeypatch):
+    server._client = None
+    for var in ("MYJD_EMAIL", "MYJD_PASSWORD", "MYJD_DEVICE"):
+        monkeypatch.delenv(var, raising=False)
+    with pytest.raises(JDError) as ei:
+        server._get_client()
+    assert "MYJD_EMAIL" in str(ei.value)
+
+
+def test_get_client_builds_when_env_present(monkeypatch):
+    server._client = None
+    monkeypatch.setenv("MYJD_EMAIL", "e")
+    monkeypatch.setenv("MYJD_PASSWORD", "p")
+    monkeypatch.setenv("MYJD_DEVICE", "d")
+    c = server._get_client()
+    assert c._device_name == "d"
+    server._client = None  # don't leak into other tests
+
+
+def test_run_wraps_success():
+    assert server._run(lambda: 42) == {"ok": True, "result": 42}
+
+
+def test_run_wraps_jderror():
+    out = server._run(lambda: (_ for _ in ()).throw(JDError("boom")))
+    assert out == {"ok": False, "error": "boom"}
+
+
+def test_run_wraps_myjd_exception():
+    out = server._run(lambda: (_ for _ in ()).throw(MYJDException("api down")))
+    assert out["ok"] is False and "api down" in out["error"]
+
+
+def test_run_wraps_network_error():
+    # myjdapi's unguarded GET path leaks a raw requests error on relay failure;
+    # _run must still return a clean dict, not let it escape the tool.
+    out = server._run(
+        lambda: (_ for _ in ()).throw(requests.exceptions.ConnectionError("x")))
+    assert out["ok"] is False
+
+
+def test_tool_returns_error_dict_when_client_fails(monkeypatch):
+    class Boom:
+        def status(self):
+            raise MYJDException("no connection")
+    monkeypatch.setattr(server, "_get_client", lambda: Boom())
+    assert server.status() == {"ok": False, "error": "no connection"}
+
+
+def test_tool_returns_result_on_success(monkeypatch):
+    class Ok:
+        def status(self):
+            return {"state": "RUNNING", "speed_bps": 0}
+    monkeypatch.setattr(server, "_get_client", lambda: Ok())
+    assert server.status() == {
+        "ok": True, "result": {"state": "RUNNING", "speed_bps": 0}}
