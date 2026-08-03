@@ -11,6 +11,7 @@ from jdownloader_mcp.client import JDError
 from myjdapi import MYJDException
 
 EXPECTED_TOOLS = {
+    # v0.1 lifecycle
     "add_links", "add_container",
     "list_linkgrabber", "list_downloads", "status", "wait_for",
     "move_to_downloads", "control_downloads", "force_start",
@@ -18,6 +19,14 @@ EXPECTED_TOOLS = {
     "get_directories", "set_download_dir", "set_extraction",
     "remove", "reset",
     "raw_action",
+    # v0.2 additions
+    "download", "check_availability", "find",
+    "list_accounts", "list_premium_hosters", "add_account",
+    "remove_accounts", "set_account_enabled", "refresh_accounts",
+    "get_storage_info", "restart_jd",
+    "get_speed_limit", "set_speed_limit",
+    "list_captchas", "get_captcha", "answer_captcha",
+    "reconnect",
 }
 
 
@@ -82,3 +91,30 @@ def test_tool_returns_result_on_success(monkeypatch):
     monkeypatch.setattr(server, "_get_client", lambda: Ok())
     assert server.status() == {
         "ok": True, "result": {"state": "RUNNING", "speed_bps": 0}}
+
+
+@pytest.mark.parametrize("call", [
+    lambda: server.status(),
+    lambda: server.list_accounts(),
+    lambda: server.list_premium_hosters(),
+    lambda: server.get_storage_info(),
+    lambda: server.get_speed_limit(),
+    lambda: server.set_speed_limit(True, 1),
+    lambda: server.list_captchas(),
+    lambda: server.find("x"),
+    lambda: server.check_availability(["u"]),
+    lambda: server.download(["u"]),
+    lambda: server.reconnect(),
+    lambda: server.restart_jd(),
+    lambda: server.remove_accounts(["1"]),
+    lambda: server.set_account_enabled(False, ["1"]),
+])
+def test_new_tools_wrap_errors_in_dict(monkeypatch, call):
+    """Every new tool must return a clean error dict, never raise, on failure."""
+    class Boom:
+        def __getattr__(self, name):
+            def raiser(*a, **k):
+                raise MYJDException("boom")
+            return raiser
+    monkeypatch.setattr(server, "_get_client", lambda: Boom())
+    assert call() == {"ok": False, "error": "boom"}

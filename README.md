@@ -12,10 +12,11 @@ links.** (Plain URLs and video are better served by `aria2c` / `yt-dlp`.)
 Thin wrapper over [`myjdapi`](https://github.com/mmarquezs/My.Jdownloader-API-Python-Library);
 built on the `mcp` 1.x FastMCP API.
 
-> **Status: v0.1.1 — verified end-to-end against a live JDownloader 2.** 56 mocked
+> **Status: v0.2.0 — 34 tools, live-verified against JDownloader 2.** 91 mocked
 > unit tests pass, plus a real MCP stdio handshake and the full `smoke_test.py`
-> lifecycle (add → resolve → move → force-start → finish → verify save path →
-> cleanup) run green against a live JD2.
+> lifecycle against a live JD2. The v0.2 read/query/account/storage/speed/
+> availability tools were exercised live and hardened via two adversarial code
+> reviews.
 
 ## Lifecycle
 
@@ -27,13 +28,26 @@ add_links / add_container ─▶ LINKGRABBER ─(move_to_downloads)─▶ DOWNLO
 Item IDs (`uuid`) come from the `list_*` tools; most tools take
 `package_ids` / `link_ids` plus a `stage` (`linkgrabber` | `downloads`).
 
-## Tools
+## Tools (34)
 
-`add_links` · `add_container` · `list_linkgrabber` · `list_downloads` ·
-`status` · `wait_for` · `move_to_downloads` · `control_downloads` ·
-`force_start` · `set_priority` · `set_enabled` · `get_directories` ·
-`set_download_dir` · `set_extraction` · `remove` · `reset` · `raw_action`
-(generic passthrough to any JD API endpoint not wrapped above).
+**Lifecycle** — `add_links` · `add_container` · `list_linkgrabber` ·
+`list_downloads` · `status` · `wait_for` · `move_to_downloads` ·
+`control_downloads` · `force_start` · `set_priority` · `set_enabled` ·
+`get_directories` · `set_download_dir` · `set_extraction` · `remove` · `reset`
+
+**Ergonomic** — `download` (one-shot add→queue→start) · `check_availability`
+(online/offline without queueing) · `find` (name → uuid across both lists)
+
+**Accounts** — `list_accounts` · `list_premium_hosters` · `add_account` ·
+`remove_accounts` · `set_account_enabled` · `refresh_accounts`
+
+**System / control** — `get_storage_info` · `restart_jd` · `get_speed_limit` ·
+`set_speed_limit` · `reconnect`
+
+**Captcha (human-in-the-loop)** — `list_captchas` · `get_captcha` ·
+`answer_captcha`
+
+**Escape hatch** — `raw_action` (any JD API endpoint not wrapped above).
 
 ## Setup
 

@@ -174,9 +174,18 @@ def test_list_linkgrabber_shape():
 
 def test_status():
     client, jd, device = make_client()
-    device.downloadcontroller.get_current_state.return_value = "RUNNING"
-    device.downloadcontroller.get_speed_in_bytes.return_value = 4096
-    assert client.status() == {"state": "RUNNING", "speed_bps": 4096}
+    device.toolbar.get_status.return_value = {
+        "state": "RUNNING", "running": True, "pause": False, "speed": 4096,
+        "premium": True, "limit": False, "limitspeed": 0,
+        "download_current": 100, "download_complete": 500,
+    }
+    device.update.is_update_available.return_value = True
+    out = client.status()
+    assert out["state"] == "RUNNING"
+    assert out["speed_bps"] == 4096
+    assert out["premium"] is True
+    assert out["speed_limited"] is False
+    assert out["update_available"] is True
 
 
 # --- wait_for ----------------------------------------------------------------
@@ -420,3 +429,210 @@ def test_raw_action_default_params():
     client, jd, device = make_client()
     client.raw_action("/ping")
     device.action.assert_called_once_with("/ping", [], "POST")
+
+
+# --- v0.2: composite / ergonomic ---------------------------------------------
+def test_download_returns_queue_package(monkeypatch):
+    client, jd, device = make_client()
+    monkeypatch.setattr("jdownloader_mcp.client.time.sleep", lambda *_: None)
+    # first query = pre-add snapshot (empty), second = the new package appears.
+    device.downloads.query_packages.side_effect = [
+        [],
+        [{"name": "mine", "uuid": 5, "bytesLoaded": 0, "bytesTotal": 10}],
+    ]
+    out = client.download(
+        ["http://x/1"], dest="D:/dl", package="mine", priority="HIGH")
+    assert out["started"] is True and out["package"]["uuid"] == 5
+    (params,), _ = device.linkgrabber.add_links.call_args
+    assert params[0]["autostart"] is True
+    assert params[0]["overwritePackagizerRules"] is True
+    assert params[0]["packageName"] == "mine"
+    assert params[0]["destinationFolder"] == "D:/dl"   # dest passthrough
+    assert params[0]["priority"] == "HIGH"             # priority passthrough
+
+
+def test_download_timeout_path_reports_not_started(monkeypatch):
+    client, jd, device = make_client()
+    monkeypatch.setattr("jdownloader_mcp.client.time.sleep", lambda *_: None)
+    # deadline already elapsed on first check; never in the downloads queue,
+    # but still resolving in the linkgrabber.
+    monkeypatch.setattr("jdownloader_mcp.client.time.monotonic",
+                        lambda: 10 ** 9)
+    device.downloads.query_packages.return_value = []
+    device.linkgrabber.query_packages.return_value = [{"name": "mine", "uuid": 1}]
+    device.linkgrabber.query_links.return_value = []
+    out = client.download(["http://x/1"], package="mine", timeout_s=0)
+    assert out == {"started": False, "package_name": "mine", "state": "resolving"}
+
+
+def test_check_availability_reports_and_cleans_up(monkeypatch):
+    client, jd, device = make_client()
+    monkeypatch.setattr("jdownloader_mcp.client.uuid.uuid4",
+                        lambda: type("U", (), {"hex": "abcd1234ef"})())
+    marker = "jdmcp-check-abcd1234"
+    device.linkgrabber.query_packages.return_value = [
+        {"name": marker, "uuid": 9, "childCount": 1}]
+    device.linkgrabber.is_collecting.return_value = False   # crawl settled
+    device.linkgrabber.query_links.return_value = [
+        {"url": "u", "name": "f", "availability": "ONLINE",
+         "bytesTotal": 100, "host": "h"}]
+    out = client.check_availability(["u"])
+    assert out["timed_out"] is False
+    assert out["links"][0]["availability"] == "ONLINE"
+    device.linkgrabber.remove_links.assert_called_once_with([], [9])  # cleanup
+
+
+def test_check_availability_waits_for_crawl_to_settle(monkeypatch):
+    client, jd, device = make_client()
+    monkeypatch.setattr("jdownloader_mcp.client.time.sleep", lambda *_: None)
+    monkeypatch.setattr("jdownloader_mcp.client.uuid.uuid4",
+                        lambda: type("U", (), {"hex": "aaaa1111bb"})())
+    marker = "jdmcp-check-aaaa1111"
+    device.linkgrabber.query_packages.return_value = [{"name": marker, "uuid": 3}]
+    # still collecting on the first poll, settled on the second — only then read
+    device.linkgrabber.is_collecting.side_effect = [True, False]
+    device.linkgrabber.query_links.return_value = [
+        {"url": "u", "availability": "ONLINE", "bytesTotal": 9}]
+    out = client.check_availability(["u"], timeout_s=30)
+    assert out["timed_out"] is False
+    assert out["links"][0]["availability"] == "ONLINE"
+    assert device.linkgrabber.is_collecting.call_count == 2  # actually waited
+
+
+def test_check_availability_timeout_still_cleans_up(monkeypatch):
+    client, jd, device = make_client()
+    monkeypatch.setattr("jdownloader_mcp.client.time.sleep", lambda *_: None)
+    monkeypatch.setattr("jdownloader_mcp.client.time.monotonic", lambda: 10 ** 9)
+    monkeypatch.setattr("jdownloader_mcp.client.uuid.uuid4",
+                        lambda: type("U", (), {"hex": "bbbb2222cc"})())
+    marker = "jdmcp-check-bbbb2222"
+    device.linkgrabber.query_packages.return_value = [{"name": marker, "uuid": 7}]
+    device.linkgrabber.is_collecting.return_value = True    # never settles
+    device.linkgrabber.query_links.return_value = [
+        {"url": "u", "availability": "UNKNOWN"}]
+    # timeout_s=0 -> with the frozen clock the deadline is already reached, so
+    # the loop exits via the deadline branch on the first pass (no spin).
+    out = client.check_availability(["u"], timeout_s=0)
+    assert out["timed_out"] is True
+    device.linkgrabber.remove_links.assert_called_once_with([], [7])  # cleanup
+
+
+def test_find_searches_both_lists():
+    client, jd, device = make_client()
+    device.linkgrabber.query_packages.return_value = [{"name": "Foo LG", "uuid": 1}]
+    device.linkgrabber.query_links.return_value = []
+    device.downloads.query_packages.return_value = [{"name": "Foo DL", "uuid": 2}]
+    stages = {(m["uuid"], m["stage"]) for m in client.find("foo")["matches"]}
+    assert (1, "linkgrabber") in stages and (2, "downloads") in stages
+
+
+# --- v0.2: accounts ----------------------------------------------------------
+def test_list_accounts():
+    client, jd, device = make_client()
+    device.accounts.list_accounts.return_value = [{"hostname": "x.com", "uuid": 1}]
+    assert client.list_accounts() == {"accounts": [{"hostname": "x.com", "uuid": 1}]}
+
+
+def test_list_premium_hosters_filter():
+    client, jd, device = make_client()
+    device.accounts.list_premium_hoster.return_value = [
+        "a.com", "big.com", "abc.net", "ada.io"]   # 3 contain "a" beyond limit
+    out = client.list_premium_hosters(filter="a", limit=2)
+    assert out["total"] == 3          # full filtered count, not post-limit
+    assert len(out["hosters"]) == 2   # capped by limit
+
+
+def test_add_account_arg_order():
+    client, jd, device = make_client()
+    client.add_account("mega.nz", "user", "pw")
+    device.accounts.add_account.assert_called_once_with("mega.nz", "user", "pw")
+
+
+def test_remove_accounts():
+    client, jd, device = make_client()
+    client.remove_accounts(["1", "2"])
+    device.accounts.remove_accounts.assert_called_once_with(["1", "2"])
+
+
+def test_set_account_enabled_routes():
+    client, jd, device = make_client()
+    client.set_account_enabled(True, ["1"])
+    device.accounts.enable_accounts.assert_called_once_with(["1"])
+    client.set_account_enabled(False, ["2"])
+    device.accounts.disable_accounts.assert_called_once_with(["2"])
+
+
+def test_refresh_accounts_all_when_none():
+    client, jd, device = make_client()
+    device.accounts.list_accounts.return_value = [{"uuid": 1}, {"uuid": 2}]
+    client.refresh_accounts()
+    device.accounts.refresh_accounts.assert_called_once_with(["1", "2"])
+
+
+# --- v0.2: system / speed / captcha ------------------------------------------
+def test_get_storage_info_computes_gb_and_pct():
+    client, jd, device = make_client()
+    device.system.get_storage_info.return_value = [
+        {"path": "C:\\", "free": 50 * 1024 ** 3, "size": 100 * 1024 ** 3}]
+    d = client.get_storage_info()["drives"][0]
+    assert d["free_gb"] == 50.0 and d["used_pct"] == 50.0
+
+
+def test_get_storage_info_full_disk():
+    # free == 0 (disk full) must report 0.0, not None — the state this exists for.
+    client, jd, device = make_client()
+    device.system.get_storage_info.return_value = [
+        {"path": "C:\\", "free": 0, "size": 100 * 1024 ** 3}]
+    d = client.get_storage_info()["drives"][0]
+    assert d["free_gb"] == 0.0 and d["used_pct"] == 100.0
+
+
+def test_restart_jd():
+    client, jd, device = make_client()
+    client.restart_jd()
+    device.system.restart_jd.assert_called_once_with()
+
+
+def test_get_speed_limit():
+    client, jd, device = make_client()
+    device.toolbar.get_status.return_value = {"limit": True, "limitspeed": 1024}
+    assert client.get_speed_limit() == {"enabled": True, "limit_bps": 1024}
+
+
+def test_set_speed_limit_enable_and_value():
+    client, jd, device = make_client()
+    device.toolbar.get_status.return_value = {"limit": True, "limitspeed": 2048}
+    out = client.set_speed_limit(True, 2048)
+    device.toolbar.enable_downloadSpeedLimit.assert_called_once_with()
+    device.config.set.assert_called_once_with(
+        "org.jdownloader.settings.GeneralSettings", None,
+        "DownloadSpeedLimit", 2048)
+    assert out["limit_bps"] == 2048
+
+
+def test_set_speed_limit_disable_skips_config():
+    client, jd, device = make_client()
+    device.toolbar.get_status.return_value = {"limit": False, "limitspeed": 0}
+    client.set_speed_limit(False)
+    device.toolbar.disable_downloadSpeedLimit.assert_called_once_with()
+    device.config.set.assert_not_called()
+
+
+def test_list_captchas():
+    client, jd, device = make_client()
+    device.captcha.list.return_value = [{"id": 1}]
+    assert client.list_captchas() == {"captchas": [{"id": 1}]}
+
+
+def test_get_and_answer_captcha():
+    client, jd, device = make_client()
+    client.get_captcha("42")
+    device.captcha.get.assert_called_once_with("42")
+    client.answer_captcha("42", "hello")
+    device.captcha.solve.assert_called_once_with("42", "hello")
+
+
+def test_reconnect():
+    client, jd, device = make_client()
+    client.reconnect()
+    device.reconnect.do_reconnect.assert_called_once_with()

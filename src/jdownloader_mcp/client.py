@@ -7,6 +7,7 @@ the `connector` seam to unit-test the API mapping without a live JDownloader.
 from __future__ import annotations
 
 import time
+import uuid
 from typing import Any
 
 import myjdapi
@@ -174,9 +175,21 @@ class JDClient:
         return {"packages": packages}
 
     def status(self) -> dict:
+        """Rich overall status from the JD toolbar + update flag."""
+        t = self._call("toolbar", "get_status") or {}
         return {
-            "state": self._call("downloadcontroller", "get_current_state"),
-            "speed_bps": self._call("downloadcontroller", "get_speed_in_bytes"),
+            "state": t.get("state"),
+            "running": t.get("running"),
+            "paused": t.get("pause"),
+            "speed_bps": t.get("speed"),
+            "premium": t.get("premium"),
+            "speed_limited": bool(t.get("limit")),
+            "limit_bps": t.get("limitspeed"),
+            "downloaded_current_bytes": t.get("download_current"),
+            "downloaded_total_bytes": t.get("download_complete"),
+            # is_update_available reads the cached result; update_available()
+            # would force a live update-check round-trip on every poll.
+            "update_available": bool(self._call("update", "is_update_available")),
         }
 
     def wait_for(self, package_id: str, timeout_s: int = 60) -> dict:
@@ -354,6 +367,186 @@ class JDClient:
         reconnect, speed-limit, downloads-list priority, ...)."""
         return self.device.action(path, params if params is not None else [],
                                   http_action)
+
+    # ---- composite / ergonomic (v0.2) --------------------------------------
+    def download(
+        self,
+        urls: list[str],
+        dest: str | None = None,
+        package: str | None = None,
+        priority: str = "DEFAULT",
+        timeout_s: int = 60,
+    ) -> dict:
+        """One-shot: add links, auto-move to the queue, start, and return the
+        resulting download-queue package (once it lands there). Bounded wait."""
+        name = package or ("jdmcp-" + uuid.uuid4().hex[:8])
+        # Snapshot existing queue UUIDs so a pre-existing package with the same
+        # name (prior run / user re-run) can't be mistaken for the new one.
+        before = {p.get("uuid") for p in self.list_downloads()["packages"]}
+        self._call("linkgrabber", "add_links", [{
+            "autostart": True, "links": "\n".join(urls), "packageName": name,
+            "priority": priority, "destinationFolder": dest,
+            "overwritePackagizerRules": True,  # keep our name so we can find it
+        }])
+        deadline = time.monotonic() + min(max(int(timeout_s), 0), 120)
+        while True:
+            pkg = next((p for p in self.list_downloads()["packages"]
+                        if p.get("name") == name and p.get("uuid") not in before),
+                       None)
+            if pkg:
+                return {"started": True, "package": pkg}
+            if time.monotonic() >= deadline:
+                lg = next((p for p in self.list_linkgrabber()["packages"]
+                           if p.get("name") == name), None)
+                return {"started": False, "package_name": name,
+                        "state": "resolving" if lg else "unknown"}
+            time.sleep(1)
+
+    def check_availability(self, urls: list[str], timeout_s: int = 30) -> dict:
+        """Resolve links WITHOUT queueing them: add to the linkgrabber, wait for
+        the online/offline check, report per-link availability, then remove the
+        probe package so nothing is left behind."""
+        marker = "jdmcp-check-" + uuid.uuid4().hex[:8]
+        self._call("linkgrabber", "add_links", [{
+            "autostart": False, "links": "\n".join(urls), "packageName": marker,
+            "priority": "DEFAULT", "overwritePackagizerRules": True,
+        }])
+        deadline = time.monotonic() + min(max(int(timeout_s), 0), 120)
+        pkg_id, timed_out = None, False
+        while True:
+            if pkg_id is None:
+                # Locate our probe package once (name-only; the linkgrabber can
+                # hold hundreds of packages, so don't re-pull the full list each
+                # poll — after this we only poll the cheap is_collecting bool).
+                ours = next((p for p in (self._call(
+                    "linkgrabber", "query_packages",
+                    [{"name": True, "maxResults": -1}]) or [])
+                    if p.get("name") == marker), None)
+                if ours:
+                    pkg_id = ours.get("uuid")
+            # Wait until the crawl settles (is_collecting False) so EVERY link of
+            # our package is present before we read — JD adds links incrementally,
+            # so reading early yields a partial result (proven live). Also covers
+            # the 0-link case: it breaks even when the package has no children.
+            # ponytail: is_collecting is device-wide, so heavy concurrent
+            # linkgrabber activity makes this wait longer (bounded by timeout);
+            # it never returns a partial result.
+            if pkg_id is not None and not bool(
+                    self._call("linkgrabber", "is_collecting")):
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                break
+            time.sleep(1)
+        links = []
+        if pkg_id is not None:
+            links = self._call("linkgrabber", "query_links", [{
+                "packageUUIDs": [pkg_id], "availability": True,
+                "bytesTotal": True, "url": True, "host": True, "maxResults": -1,
+            }]) or []
+            try:
+                self._call("linkgrabber", "remove_links", [], [pkg_id])
+            except (MYJDException, KeyError, TypeError):
+                pass  # best-effort cleanup; bounded, and visible via find()
+        return {"timed_out": timed_out, "links": [{
+            "url": l.get("url"), "name": l.get("name"),
+            "availability": l.get("availability"),
+            "bytes_total": l.get("bytesTotal"), "host": l.get("host"),
+        } for l in links]}
+
+    def find(self, query: str) -> dict:
+        """Find packages by name substring across both lists -> uuid + stage."""
+        q = query.lower()
+        out = []
+        for p in self._q_lg_packages():
+            if q in str(p.get("name", "")).lower():
+                out.append({"uuid": p.get("uuid"), "name": p.get("name"),
+                            "stage": "linkgrabber"})
+        for p in self.list_downloads()["packages"]:
+            if q in str(p.get("name", "")).lower():
+                out.append({"uuid": p.get("uuid"), "name": p.get("name"),
+                            "stage": "downloads"})
+        return {"matches": out}
+
+    def _q_lg_packages(self) -> list:
+        return self._call("linkgrabber", "query_packages", [{
+            "name": True, "uuid": True, "childCount": True, "status": True,
+            "maxResults": -1, "startAt": 0,
+        }]) or []
+
+    # ---- accounts (premium hosters) ----------------------------------------
+    def list_accounts(self) -> dict:
+        return {"accounts": self._call("accounts", "list_accounts") or []}
+
+    def list_premium_hosters(
+        self, filter: str | None = None, limit: int = 100
+    ) -> dict:
+        hosters = self._call("accounts", "list_premium_hoster") or []
+        if filter:
+            f = filter.lower()
+            hosters = [h for h in hosters if f in str(h).lower()]
+        return {"total": len(hosters), "hosters": hosters[:limit]}
+
+    def add_account(self, hoster: str, username: str, password: str) -> Any:
+        return self._call("accounts", "add_account", hoster, username, password)
+
+    def remove_accounts(self, account_ids: Any) -> Any:
+        return self._call("accounts", "remove_accounts", _ids(account_ids))
+
+    def set_account_enabled(self, enabled: bool, account_ids: Any) -> Any:
+        method = "enable_accounts" if enabled else "disable_accounts"
+        return self._call("accounts", method, _ids(account_ids))
+
+    def refresh_accounts(self, account_ids: Any = None) -> Any:
+        if account_ids is None:
+            account_ids = [a.get("uuid")
+                           for a in (self._call("accounts", "list_accounts") or [])]
+        return self._call("accounts", "refresh_accounts", _ids(account_ids))
+
+    # ---- system / resources ------------------------------------------------
+    def get_storage_info(self) -> dict:
+        drives = self._call("system", "get_storage_info") or []
+        for d in drives:
+            free, size = d.get("free"), d.get("size")
+            # free is not None (not truthiness): free == 0 (disk full) must
+            # report 0.0, not None — that's the state this tool exists to catch.
+            d["free_gb"] = round(free / 1024 ** 3, 1) if free is not None else None
+            d["used_pct"] = (round(100 * (size - free) / size, 1)
+                             if free is not None and size else None)
+        return {"drives": drives}
+
+    def restart_jd(self) -> Any:
+        return self._call("system", "restart_jd")
+
+    # ---- speed limit -------------------------------------------------------
+    def get_speed_limit(self) -> dict:
+        t = self._call("toolbar", "get_status") or {}
+        return {"enabled": bool(t.get("limit")), "limit_bps": t.get("limitspeed")}
+
+    def set_speed_limit(
+        self, enabled: bool, bytes_per_sec: int | None = None
+    ) -> dict:
+        self._call("toolbar",
+                   "enable_downloadSpeedLimit" if enabled
+                   else "disable_downloadSpeedLimit")
+        if bytes_per_sec is not None:
+            self._config_set("org.jdownloader.settings.GeneralSettings",
+                             "DownloadSpeedLimit", int(bytes_per_sec))
+        return self.get_speed_limit()
+
+    # ---- captcha (human-in-the-loop) ---------------------------------------
+    def list_captchas(self) -> dict:
+        return {"captchas": self._call("captcha", "list") or []}
+
+    def get_captcha(self, captcha_id: str) -> Any:
+        return self._call("captcha", "get", captcha_id)
+
+    def answer_captcha(self, captcha_id: str, solution: str) -> Any:
+        return self._call("captcha", "solve", captcha_id, solution)
+
+    # ---- misc --------------------------------------------------------------
+    def reconnect(self) -> Any:
+        return self._call("reconnect", "do_reconnect")
 
     # ---- config / extraction helpers ---------------------------------------
     def _config_get(self, interface: str, key: str) -> Any:

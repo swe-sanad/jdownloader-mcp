@@ -225,6 +225,128 @@ def raw_action(
     return _run(lambda: _get_client().raw_action(path, params, http_action))
 
 
+# --- composite / ergonomic ---------------------------------------------------
+@mcp.tool()
+def download(
+    urls: list[str],
+    dest: str | None = None,
+    package: str | None = None,
+    priority: str = "DEFAULT",
+) -> dict:
+    """One-shot download: add URLs, auto-move to the queue, start, and return the
+    resulting download package. The common case in a single call."""
+    return _run(lambda: _get_client().download(urls, dest, package, priority))
+
+
+@mcp.tool()
+def check_availability(urls: list[str]) -> dict:
+    """Check whether URLs are online (and their size) WITHOUT queueing them.
+    Resolves in the linkgrabber, reports per-link availability, then cleans up."""
+    return _run(lambda: _get_client().check_availability(urls))
+
+
+@mcp.tool()
+def find(query: str) -> dict:
+    """Find packages by name substring across both lists -> uuid + stage."""
+    return _run(lambda: _get_client().find(query))
+
+
+# --- accounts (premium hosters) ----------------------------------------------
+@mcp.tool()
+def list_accounts() -> dict:
+    """List premium/hoster accounts: hostname, username, valid, traffic left,
+    expiry (-1 = unlimited/none), enabled, uuid."""
+    return _run(lambda: _get_client().list_accounts())
+
+
+@mcp.tool()
+def list_premium_hosters(filter: str | None = None, limit: int = 100) -> dict:
+    """List hosters JDownloader supports (optionally filtered by substring)."""
+    return _run(lambda: _get_client().list_premium_hosters(filter, limit))
+
+
+@mcp.tool()
+def add_account(hoster: str, username: str, password: str) -> dict:
+    """Add a premium/hoster account. The password is a hoster credential
+    supplied by the user; it travels through the My.JDownloader relay
+    (end-to-end encrypted) to your JDownloader instance and is never stored by
+    this server."""
+    return _run(lambda: _get_client().add_account(hoster, username, password))
+
+
+@mcp.tool()
+def remove_accounts(account_ids: list[str]) -> dict:
+    """Remove hoster accounts by uuid. Irreversible — re-adding requires the
+    credentials again."""
+    return _run(lambda: _get_client().remove_accounts(account_ids))
+
+
+@mcp.tool()
+def set_account_enabled(enabled: bool, account_ids: list[str]) -> dict:
+    """Enable or disable hoster accounts by uuid. Disabling can stop in-flight
+    premium downloads that rely on the account."""
+    return _run(lambda: _get_client().set_account_enabled(enabled, account_ids))
+
+
+@mcp.tool()
+def refresh_accounts(account_ids: list[str] | None = None) -> dict:
+    """Refresh hoster account status/traffic (all accounts if none given)."""
+    return _run(lambda: _get_client().refresh_accounts(account_ids))
+
+
+# --- system / resources ------------------------------------------------------
+@mcp.tool()
+def get_storage_info() -> dict:
+    """Free/total disk per drive (with free_gb and used_pct) — check before a
+    large download."""
+    return _run(lambda: _get_client().get_storage_info())
+
+
+@mcp.tool()
+def restart_jd() -> dict:
+    """Restart the JDownloader application (recovery)."""
+    return _run(lambda: _get_client().restart_jd())
+
+
+# --- speed limit -------------------------------------------------------------
+@mcp.tool()
+def get_speed_limit() -> dict:
+    """Current download speed-limit state: enabled + limit in bytes/s."""
+    return _run(lambda: _get_client().get_speed_limit())
+
+
+@mcp.tool()
+def set_speed_limit(enabled: bool, bytes_per_sec: int | None = None) -> dict:
+    """Enable/disable the download speed limit and optionally set it (bytes/s)."""
+    return _run(lambda: _get_client().set_speed_limit(enabled, bytes_per_sec))
+
+
+# --- captcha (human-in-the-loop) ---------------------------------------------
+@mcp.tool()
+def list_captchas() -> dict:
+    """List captchas JDownloader is currently waiting on."""
+    return _run(lambda: _get_client().list_captchas())
+
+
+@mcp.tool()
+def get_captcha(captcha_id: str) -> dict:
+    """Fetch a pending captcha (image data) for a human to solve."""
+    return _run(lambda: _get_client().get_captcha(captcha_id))
+
+
+@mcp.tool()
+def answer_captcha(captcha_id: str, solution: str) -> dict:
+    """Submit a human-provided solution for a pending captcha."""
+    return _run(lambda: _get_client().answer_captcha(captcha_id, solution))
+
+
+# --- misc --------------------------------------------------------------------
+@mcp.tool()
+def reconnect() -> dict:
+    """Trigger a router reconnect to get a new IP (resets some hoster limits)."""
+    return _run(lambda: _get_client().reconnect())
+
+
 def main() -> None:
     mcp.run()
 
