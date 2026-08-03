@@ -59,11 +59,13 @@ class JDClient:
         password: str,
         device_name: str,
         connector: Any = myjdapi.Myjdapi,
+        timeout: int = 20,
     ) -> None:
         self._email = email
         self._password = password
         self._device_name = device_name
         self._connector = connector
+        self._timeout = timeout
         self._jd: Any = None
         self._device: Any = None
 
@@ -71,6 +73,11 @@ class JDClient:
     def connect(self) -> Any:
         jd = self._connector()
         jd.set_app_key(APP_KEY)
+        # myjdapi hardcodes a 3s relay timeout (no public setter), which is too
+        # aggressive for a slow My.JDownloader round-trip and causes spurious
+        # ReadTimeouts. Bump it via the name-mangled attr; if a future myjdapi
+        # renames it this just no-ops back to the 3s default.
+        setattr(jd, "_Myjdapi__timeout", self._timeout)
         try:
             jd.connect(self._email, self._password)
             jd.update_devices()
@@ -350,9 +357,12 @@ class JDClient:
 
     # ---- config / extraction helpers ---------------------------------------
     def _config_get(self, interface: str, key: str) -> Any:
+        # Best-effort read. myjdapi's action() does response['data'] blindly, so
+        # an error-shaped response (bad key / interface unavailable) surfaces as a
+        # raw KeyError/TypeError, not a MYJDException — swallow all of them.
         try:
             return self._call("config", "get", interface, None, key)
-        except MYJDException:
+        except (MYJDException, KeyError, TypeError):
             return None
 
     def _config_set(self, interface: str, key: str, value: Any) -> Any:
@@ -363,7 +373,7 @@ class JDClient:
             exts = self._call("extensions", "list", [{
                 "id": True, "name": True, "installed": True, "enabled": True,
             }]) or []
-        except MYJDException:
+        except (MYJDException, KeyError, TypeError):
             return None
         for e in exts:
             blob = f"{e.get('id', '')}{e.get('name', '')}".lower()
@@ -373,14 +383,19 @@ class JDClient:
 
     def _extraction_info(self) -> dict:
         ext_id = self._extraction_ext_id()
-        cfg = "org.jdownloader.extensions.extraction.ExtractionConfig"
+        if not ext_id:
+            # No extraction extension -> don't probe ExtractionConfig at all.
+            return {"extension_id": None, "installed": False, "enabled": False}
         return {
             "extension_id": ext_id,
-            "enabled": bool(self._call("extensions", "isEnabled", ext_id))
-            if ext_id else False,
-            "custom_path": self._config_get(cfg, "CustomExtractionPath"),
+            "installed": True,
+            "enabled": bool(self._call("extensions", "isEnabled", ext_id)),
+            "custom_path": self._config_get(
+                "org.jdownloader.extensions.extraction.ExtractionConfig",
+                "CustomExtractionPath"),
             "custom_path_enabled": self._config_get(
-                cfg, "CustomExtractionPathEnabled"),
+                "org.jdownloader.extensions.extraction.ExtractionConfig",
+                "CustomExtractionPathEnabled"),
             # These config keys are guessed; None may mean "unset" OR "wrong key".
             "custom_path_keys_unverified": True,
         }

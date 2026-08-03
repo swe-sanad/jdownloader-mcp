@@ -12,10 +12,10 @@ links.** (Plain URLs and video are better served by `aria2c` / `yt-dlp`.)
 Thin wrapper over [`myjdapi`](https://github.com/mmarquezs/My.Jdownloader-API-Python-Library);
 built on the `mcp` 1.x FastMCP API.
 
-> **Status: v0.1.0 — untested against a live JDownloader.** Passes 52 mocked unit
-> tests and a real MCP stdio handshake, but the end-to-end lifecycle
-> (`smoke_test.py`) has **not** yet been run against a live JD2. Treat as a
-> pre-release; verify before relying on it.
+> **Status: v0.1.1 — verified end-to-end against a live JDownloader 2.** 56 mocked
+> unit tests pass, plus a real MCP stdio handshake and the full `smoke_test.py`
+> lifecycle (add → resolve → move → force-start → finish → verify save path →
+> cleanup) run green against a live JD2.
 
 ## Lifecycle
 

@@ -54,6 +54,14 @@ def test_connect_flow_passes_device_name():
     jd.get_device.assert_called_once_with(device_name="JD-Home")
 
 
+def test_connect_bumps_relay_timeout():
+    # myjdapi's 3s default is too aggressive; we widen it on connect.
+    client, jd, device = make_client()
+    client._timeout = 20
+    client.connect()
+    assert jd._Myjdapi__timeout == 20
+
+
 def test_device_property_connects_lazily():
     client, jd, device = make_client()
     assert client._device is None
@@ -330,6 +338,34 @@ def test_get_directories_returns_save_paths():
     # pin the actual config path queried, not just the (arg-independent) value
     device.config.get.assert_any_call(
         "org.jdownloader.settings.GeneralSettings", None, "DefaultDownloadFolder")
+
+
+def test_config_get_swallows_keyerror():
+    # myjdapi's action() raises a raw KeyError on an error-shaped config response
+    # (bad key / interface unavailable). _config_get must return None, not crash.
+    client, jd, device = make_client()
+    device.config.get.side_effect = KeyError("data")
+    assert client._config_get("iface", "key") is None
+
+
+def test_extraction_info_skips_config_probe_when_extension_absent():
+    client, jd, device = make_client()
+    device.extensions.list.return_value = []          # no extraction extension
+    info = client._extraction_info()
+    assert info == {"extension_id": None, "installed": False, "enabled": False}
+    device.config.get.assert_not_called()             # no ExtractionConfig probe
+
+
+def test_get_directories_survives_config_keyerror():
+    # The live failure: get_directories must not crash when a config read errors.
+    client, jd, device = make_client()
+    device.downloads.query_packages.return_value = [
+        {"uuid": 1, "name": "Pkg", "saveTo": "D:/dl/Pkg"}]
+    device.config.get.side_effect = KeyError("data")
+    device.extensions.list.return_value = []
+    out = client.get_directories(package_ids=["1"])
+    assert out["packages"][0]["save_to"] == "D:/dl/Pkg"
+    assert out["default_download_folder"] is None      # swallowed, not raised
 
 
 def test_set_download_dir():
