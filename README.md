@@ -225,15 +225,15 @@ elapses, so you don't burn tokens on unchanged snapshots.
 ```mermaid
 stateDiagram-v2
     [*] --> Linkgrabber: add_links / add_container
-    Linkgrabber --> Linkgrabber: list_linkgrabber (resolving)
+    Linkgrabber --> Linkgrabber: list_linkgrabber while resolving
     Linkgrabber --> Downloads: move_to_downloads
-    Linkgrabber --> [*]: remove (discard)
+    Linkgrabber --> [*]: remove to discard
     Downloads --> Downloads: control_downloads / force_start / set_priority
-    Downloads --> Downloads: list_downloads / status / wait_for (poll)
-    Downloads --> Finished: wait_for -> "finished"
-    Downloads --> Failed: wait_for -> "failed" / "stalled"
+    Downloads --> Downloads: list_downloads / status / wait_for to poll
+    Downloads --> Finished: wait_for returns finished
+    Downloads --> Failed: wait_for returns failed or stalled
     Finished --> [*]: remove / get_directories
-    Failed --> Downloads: reset (retry)
+    Failed --> Downloads: reset to retry
     Failed --> [*]: remove
 ```
 
