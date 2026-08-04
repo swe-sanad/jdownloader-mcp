@@ -12,7 +12,7 @@ links.** (Plain URLs and video are better served by `aria2c` / `yt-dlp`.)
 Thin wrapper over [`myjdapi`](https://github.com/mmarquezs/My.Jdownloader-API-Python-Library);
 built on the `mcp` 1.x FastMCP API.
 
-> **Status: v0.3.1 — 57 tools.** `monitor()` is the tool for watching a
+> **Status: v0.4.0 — 58 tools.** `monitor()` is the tool for watching a
 > queue over time: a live snapshot for polling — overall state + speed,
 > download counts bucketed by category, active-download progress, and
 > blocked hosts, in one call. The full v0.3 tool surface has now been
@@ -38,9 +38,9 @@ Item IDs (`uuid`) come from the `list_*` tools; most tools take
 `package_ids` / `link_ids` plus a `stage` (`linkgrabber` | `downloads`).
 
 See **[Agent lifecycle](#agent-lifecycle)** below for worked tool-call flows,
-and the full **[tool reference](#tools-57)** for every parameter.
+and the full **[tool reference](#tools-58)** for every parameter.
 
-## Tools (57)
+## Tools (58)
 
 Every tool returns `{"ok": true, "result": ...}` on success or
 `{"ok": false, "error": "..."}` on failure — no tool raises.
@@ -111,7 +111,7 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 | `list_config` | `filter: str \| None`, `limit: int = 200` | List JD config entries (interface/key/value), optionally filtered by substring. JD exposes ~2200 keys — always pass a filter and expect `total` to exceed `limit`. |
 | `set_config` | `interface: str`, `key: str`, `value: str \| int \| bool` | Write one JDownloader config value; returns the re-read value. Use `list_config`/`get_config` first to confirm the exact interface + key. |
 
-### Cleanup, update & diagnostics (5)
+### Cleanup, update & diagnostics (6)
 
 | Tool | Parameters | Description |
 |---|---|---|
@@ -119,6 +119,7 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 | `clean_downloads` | `what: str = "finished"` | Remove a category of links from the download list (files stay on disk): `what` = finished \| offline \| failed \| disabled \| all. Use `offline` to purge dead "File not found" links clogging a stuck queue. |
 | `diagnose_queue` | — | One-shot health summary of the download queue: totals, unfinished links bucketed by status and host, and pending captcha/dialog counts. The fast way to understand WHY a queue is stuck without dumping every link. |
 | `monitor` | — | Live monitoring snapshot for polling: overall state + speed, download counts bucketed by category (downloading \| pending \| done \| stopped \| error \| blocked), the currently-active downloads with progress/speed/eta, and which hosts are blocked. |
+| `wait_for_change` | `since: str \| None = None`, `timeout_s: int = 600`, `poll_s: int = 15` | Block (server-side) until the queue status changes, then return the new `monitor` snapshot — or `{changed: false, timed_out: true}` after `timeout_s`. The MCP polls internally, so you spend no tokens while waiting and only get woken on a real change. Pass `since` = the last signature you saw; omit to baseline on the current state. Call again after a timeout to keep waiting. |
 | `update_jd` | — | Apply an available JDownloader update and restart it. Disruptive — downloads pause during the restart. |
 
 ### Variants & organize (5)
@@ -162,7 +163,7 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 |---|---|---|
 | `raw_action` | `path: str`, `params: list \| None`, `http_action: str = "POST"` | Call any JD API endpoint not wrapped above (e.g. premium accounts, captcha, reconnect, speed-limit). `path` like `/downloadsV2/setPriority`; `params` is the positional argument list that endpoint expects. |
 
-16 + 3 + 6 + 5 + 3 + 3 + 5 + 5 + 2 + 3 + 5 + 1 = **57 tools**.
+16 + 3 + 6 + 5 + 3 + 3 + 6 + 5 + 2 + 3 + 5 + 1 = **58 tools**.
 
 ## Agent lifecycle
 
@@ -195,7 +196,11 @@ surfaces pending captcha/dialog counts in one call, before you reach for
 `list_downloads`/`list_captchas` individually. **Watching a queue over
 time?** `monitor` gives the same status/host buckets plus per-download
 progress/speed/eta for active items — it's the one to poll on an interval
-instead of re-calling `diagnose_queue`/`list_downloads` separately.
+instead of re-calling `diagnose_queue`/`list_downloads` separately. **Token-free
+waiting:** instead of calling `monitor()` on a timer, call `wait_for_change`
+(optionally with `since` = the last snapshot's signature) — it blocks
+server-side and only returns when the queue actually changes or the timeout
+elapses, so you don't burn tokens on unchanged snapshots.
 
 ```mermaid
 stateDiagram-v2
@@ -258,10 +263,30 @@ leaves nothing queued (`timed_out` flags if the check itself ran out of time).
 3. download(urls, dest=...)
 ```
 
+## Connection modes
+
+Set via `MYJD_CONNECT_MODE` in `.env` (default `relay`):
+
+- **`relay`** (default) — connects via My.JDownloader, which works through
+  NAT with no port-forwarding. `myjdapi` automatically upgrades data calls to
+  a direct LAN connection when JD advertises one, so only the initial
+  handshake actually touches the cloud. Uses `MYJD_EMAIL` / `MYJD_PASSWORD` /
+  `MYJD_DEVICE`.
+- **`direct`** — pure-local via JDownloader's built-in RemoteAPI, no cloud
+  account involved. Set `MYJD_CONNECT_MODE=direct` plus `MYJD_DIRECT_IP`
+  (default `127.0.0.1`) / `MYJD_DIRECT_PORT` (default `3128`). Requires
+  enabling RemoteAPI in JDownloader first (**Settings → Advanced Settings**,
+  search "RemoteAPI" / "Deprecated"). It's a deprecated, more limited API
+  that may not support every tool here — `relay` is the full-featured
+  default; only use `direct` if you specifically need to avoid the cloud
+  account.
+
 ## Setup
 
-1. In JDownloader: **Settings → My.JDownloader**, sign in / link the device, note
-   its **device name**.
+1. In JDownloader: pick a connection mode (see above). For the default
+   `relay` mode, go to **Settings → My.JDownloader**, sign in / link the
+   device, note its **device name**. For `direct` mode, instead enable
+   RemoteAPI (**Settings → Advanced Settings**, search "RemoteAPI").
 2. Configure creds:
    ```bash
    cp .env.example .env   # then edit .env
@@ -300,8 +325,10 @@ or add to your MCP client config (stdio):
 }
 ```
 
-The server reads `MYJD_EMAIL` / `MYJD_PASSWORD` / `MYJD_DEVICE` from `.env` (or
-the environment).
+The server reads `MYJD_CONNECT_MODE` plus either the relay creds
+(`MYJD_EMAIL` / `MYJD_PASSWORD` / `MYJD_DEVICE`) or the direct-mode settings
+(`MYJD_DIRECT_IP` / `MYJD_DIRECT_PORT`) from `.env` (or the environment). See
+[Connection modes](#connection-modes).
 
 ## Docs
 
