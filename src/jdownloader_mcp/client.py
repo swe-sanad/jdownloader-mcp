@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from collections import Counter
 from typing import Any
 
 import myjdapi
@@ -16,6 +17,7 @@ from myjdapi import (
     MYJDConnectionException,
     MYJDDeviceNotFoundException,
     MYJDException,
+    MYJDInternalServerErrorException,
 )
 
 APP_KEY = "jdownloader-mcp"
@@ -586,11 +588,46 @@ class JDClient:
         self._call("linkgrabber", "clear_list")
         return {"cleared": "linkgrabber"}
 
-    def clear_finished(self) -> dict:
-        # Remove finished entries from the download list (files stay on disk).
-        self._call("downloads", "cleanup",
-                   "DELETE_FINISHED", "REMOVE_LINKS_ONLY", "ALL", [], [])
-        return {"cleared": "finished"}
+    _CLEAN_ACTIONS = {
+        "finished": "DELETE_FINISHED", "offline": "DELETE_OFFLINE",
+        "failed": "DELETE_FAILED", "disabled": "DELETE_DISABLED",
+        "all": "DELETE_ALL",
+    }
+
+    def clean_downloads(self, what: str = "finished") -> dict:
+        """Remove a category of links from the download list (files kept on
+        disk): finished | offline | failed | disabled | all."""
+        action = self._CLEAN_ACTIONS.get(what)
+        if action is None:
+            raise JDError(f"Unknown clean target {what!r}. One of: "
+                          f"{', '.join(self._CLEAN_ACTIONS)}.")
+        self._call("downloads", "cleanup", action,
+                   "REMOVE_LINKS_ONLY", "ALL", [], [])
+        return {"cleaned": what}
+
+    def diagnose_queue(self, top: int = 15) -> dict:
+        """One-shot health summary of the download queue: totals, and the
+        unfinished links bucketed by status and by host, plus pending captcha/
+        dialog counts. Built to explain a stuck queue without dumping every link.
+        """
+        pkgs = self._call("downloads", "query_packages", [{
+            "finished": True, "maxResults": -1}]) or []
+        links = self._call("downloads", "query_links", [{
+            "status": True, "finished": True, "host": True, "enabled": True,
+            "maxResults": -1}]) or []
+        unfin = [l for l in links if not l.get("finished")]
+        return {
+            "packages_total": len(pkgs),
+            "packages_unfinished": sum(1 for p in pkgs if not p.get("finished")),
+            "links_total": len(links),
+            "links_unfinished": len(unfin),
+            "by_status": dict(Counter(
+                str(l.get("status", "")) for l in unfin).most_common(top)),
+            "by_host": dict(Counter(
+                str(l.get("host", "")) for l in unfin).most_common(top)),
+            "captchas_pending": len(self._call("captcha", "list") or []),
+            "dialogs_pending": len(self._call("dialogs", "list") or []),
+        }
 
     def update_jd(self) -> Any:
         """Apply an available JDownloader update and restart it (disruptive)."""
@@ -598,8 +635,12 @@ class JDClient:
 
     # ---- variants (multi-quality links, e.g. YouTube) ----------------------
     def get_variants(self, link_id: str) -> dict:
-        return {"variants": self._call("linkgrabber", "get_variants",
-                                       [str(link_id)]) or []}
+        try:
+            v = self._call("linkgrabber", "get_variants", [str(link_id)])
+        except MYJDInternalServerErrorException:
+            # JD 500s on links that aren't variant-capable (verified live).
+            return {"variants": [], "note": "link has no variants"}
+        return {"variants": v or []}
 
     def set_variant(self, link_id: str, variant_id: str) -> Any:
         # myjdapi's set_variant is an unimplemented stub -> call JD directly.
@@ -627,11 +668,18 @@ class JDClient:
 
     def get_download_urls(self, package_ids: Any = None,
                           link_ids: Any = None) -> dict:
-        # url_display_type is JD's UrlDisplayType[] (an array); ORIGIN = source
-        # URL. Array form matches JD's API signature but is unverified live.
-        return {"urls": self._call("linkgrabber", "get_download_urls",
-                                   _ids(link_ids), _ids(package_ids),
-                                   ["ORIGIN"]) or []}
+        # JD's /getDownloadUrls rejects every UrlDisplayType we can supply
+        # (BAD_PARAMETERS, verified live). query_links already returns each
+        # link's 'url', so read it from there instead.
+        q: dict = {"url": True, "maxResults": -1}
+        if package_ids:
+            q["packageUUIDs"] = _ids(package_ids)
+        links = self._call("linkgrabber", "query_links", [q]) or []
+        if link_ids:
+            want = set(_ids(link_ids))
+            links = [l for l in links if str(l.get("uuid")) in want]
+        return {"urls": [{"uuid": l.get("uuid"), "name": l.get("name"),
+                          "url": l.get("url")} for l in links]}
 
     # ---- extensions --------------------------------------------------------
     def list_extensions(self) -> dict:

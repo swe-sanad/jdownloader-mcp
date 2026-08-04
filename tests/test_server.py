@@ -29,7 +29,7 @@ EXPECTED_TOOLS = {
     "reconnect",
     # v0.3 tier A/B/C
     "get_config", "list_config", "set_config",
-    "clear_linkgrabber", "clear_finished", "update_jd",
+    "clear_linkgrabber", "clean_downloads", "diagnose_queue", "update_jd",
     "get_variants", "set_variant", "rename", "move_to_new_package",
     "get_download_urls", "list_extensions", "set_extension_enabled",
     "list_dialogs", "get_dialog", "answer_dialog",

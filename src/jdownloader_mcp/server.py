@@ -381,9 +381,19 @@ def clear_linkgrabber() -> dict:
 
 
 @mcp.tool()
-def clear_finished() -> dict:
-    """Remove finished entries from the download list (files stay on disk)."""
-    return _run(lambda: _get_client().clear_finished())
+def clean_downloads(what: str = "finished") -> dict:
+    """Remove a category of links from the download list (files stay on disk):
+    what = finished | offline | failed | disabled | all. Use 'offline' to purge
+    dead 'File not found' links clogging a stuck queue."""
+    return _run(lambda: _get_client().clean_downloads(what))
+
+
+@mcp.tool()
+def diagnose_queue() -> dict:
+    """One-shot health summary of the download queue: totals, unfinished links
+    bucketed by status and host, and pending captcha/dialog counts. The fast way
+    to understand WHY a queue is stuck without dumping every link."""
+    return _run(lambda: _get_client().diagnose_queue())
 
 
 @mcp.tool()

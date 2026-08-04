@@ -16,6 +16,7 @@ from myjdapi import (
     MYJDConnectionException,
     MYJDDeviceNotFoundException,
     MYJDException,
+    MYJDInternalServerErrorException,
 )
 
 
@@ -724,11 +725,54 @@ def test_clear_linkgrabber():
     device.linkgrabber.clear_list.assert_called_once_with()
 
 
-def test_clear_finished_maps_to_cleanup():
+@pytest.mark.parametrize("what,action", [
+    ("finished", "DELETE_FINISHED"),
+    ("offline", "DELETE_OFFLINE"),
+    ("failed", "DELETE_FAILED"),
+    ("disabled", "DELETE_DISABLED"),
+    ("all", "DELETE_ALL"),
+])
+def test_clean_downloads_maps_each_category(what, action):
     client, jd, device = make_client()
-    client.clear_finished()
+    assert client.clean_downloads(what) == {"cleaned": what}
+    device.downloads.cleanup.assert_called_once_with(
+        action, "REMOVE_LINKS_ONLY", "ALL", [], [])
+
+
+def test_clean_downloads_default_is_finished():
+    client, jd, device = make_client()
+    client.clean_downloads()
     device.downloads.cleanup.assert_called_once_with(
         "DELETE_FINISHED", "REMOVE_LINKS_ONLY", "ALL", [], [])
+
+
+def test_clean_downloads_unknown_raises():
+    client, jd, device = make_client()
+    with pytest.raises(JDError):
+        client.clean_downloads("bogus")
+
+
+def test_diagnose_queue_aggregates():
+    client, jd, device = make_client()
+    device.downloads.query_packages.return_value = [
+        {"finished": True}, {"finished": False}, {"finished": False}]
+    device.downloads.query_links.return_value = [
+        {"finished": True, "status": "Finished", "host": "a.com"},
+        {"finished": False, "status": "File not found", "host": "a.com"},
+        {"finished": False, "status": "File not found", "host": "b.com"},
+        {"finished": False, "status": "", "host": "b.com"},
+    ]
+    device.captcha.list.return_value = [{"id": 1}]
+    device.dialogs.list.return_value = []
+    out = client.diagnose_queue()
+    assert out["packages_total"] == 3
+    assert out["packages_unfinished"] == 2
+    assert out["links_total"] == 4
+    assert out["links_unfinished"] == 3
+    assert out["by_status"]["File not found"] == 2   # only unfinished counted
+    assert out["by_host"]["b.com"] == 2
+    assert out["captchas_pending"] == 1
+    assert out["dialogs_pending"] == 0
 
 
 def test_update_jd():
@@ -744,6 +788,15 @@ def test_get_variants():
     out = client.get_variants("7")
     device.linkgrabber.get_variants.assert_called_once_with(["7"])
     assert out["variants"][0]["id"] == "A"
+
+
+def test_get_variants_handles_no_variant_500():
+    # JD 500s on non-variant links -> return empty, not an error (verified live).
+    client, jd, device = make_client()
+    device.linkgrabber.get_variants.side_effect = \
+        MYJDInternalServerErrorException("500")
+    out = client.get_variants("7")
+    assert out["variants"] == [] and "note" in out
 
 
 def test_set_variant_uses_raw_action():
@@ -775,13 +828,24 @@ def test_move_to_new_package_arg_order():
         ["l1"], ["p1"], "Pkg", "D:/x")
 
 
-def test_get_download_urls():
+def test_get_download_urls_reads_url_from_query_links():
     client, jd, device = make_client()
-    device.linkgrabber.get_download_urls.return_value = ["http://a/1"]
-    out = client.get_download_urls(link_ids=["l1"])
-    device.linkgrabber.get_download_urls.assert_called_once_with(
-        ["l1"], [], ["ORIGIN"])
-    assert out["urls"] == ["http://a/1"]
+    device.linkgrabber.query_links.return_value = [
+        {"uuid": 1, "name": "a", "url": "http://a/1"},
+        {"uuid": 2, "name": "b", "url": "http://b/2"},
+    ]
+    out = client.get_download_urls(package_ids=["p1"])
+    (params,), _ = device.linkgrabber.query_links.call_args
+    assert params[0]["packageUUIDs"] == ["p1"] and params[0]["url"] is True
+    assert {u["url"] for u in out["urls"]} == {"http://a/1", "http://b/2"}
+
+
+def test_get_download_urls_filters_by_link_id():
+    client, jd, device = make_client()
+    device.linkgrabber.query_links.return_value = [
+        {"uuid": 1, "url": "http://a/1"}, {"uuid": 2, "url": "http://b/2"}]
+    out = client.get_download_urls(link_ids=["2"])
+    assert [u["url"] for u in out["urls"]] == ["http://b/2"]  # only uuid 2
 
 
 # --- v0.3 tier B: extensions / dialogs --------------------------------------
