@@ -7,12 +7,17 @@ inspect download/extract directories, and clean up.
 
 It exists for the one download workload the shell can't already do: **premium
 hosters, one-click hosters, `.dlc`/`.crypt` containers, and captcha-gated folder
-links.** (Plain URLs and video are better served by `aria2c` / `yt-dlp`.)
+links.** JDownloader stays the moat for that case — but plain video/social
+URLs (TikTok, YouTube, X, Instagram, Reddit, ...) are often where JD's
+plugins fall behind (anti-bot walls, "plugin outdated"). For those, the
+server also carries a **yt-dlp backend** and a `smart_download` router that
+picks the right backend per URL, so the agent can finish the download either
+way instead of stopping at "left to the shell."
 
-Thin wrapper over [`myjdapi`](https://github.com/mmarquezs/My.Jdownloader-API-Python-Library);
-built on the `mcp` 1.x FastMCP API.
+Thin wrapper over [`myjdapi`](https://github.com/mmarquezs/My.Jdownloader-API-Python-Library)
+and [`yt-dlp`](https://github.com/yt-dlp/yt-dlp); built on the `mcp` 1.x FastMCP API.
 
-> **Status: v0.5.0 — 60 tools.** `monitor()` is the tool for watching a
+> **Status: v0.6.0 — 62 tools.** `monitor()` is the tool for watching a
 > queue over time: a live snapshot for polling — overall state + speed,
 > download counts bucketed by category, active-download progress, and
 > blocked hosts, in one call. The full v0.3 tool surface has now been
@@ -38,9 +43,9 @@ Item IDs (`uuid`) come from the `list_*` tools; most tools take
 `package_ids` / `link_ids` plus a `stage` (`linkgrabber` | `downloads`).
 
 See **[Agent lifecycle](#agent-lifecycle)** below for worked tool-call flows,
-and the full **[tool reference](#tools-60)** for every parameter.
+and the full **[tool reference](#tools-62)** for every parameter.
 
-## Tools (60)
+## Tools (62)
 
 Every tool returns `{"ok": true, "result": ...}` on success or
 `{"ok": false, "error": "..."}` on failure — no tool raises.
@@ -165,7 +170,14 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 |---|---|---|
 | `raw_action` | `path: str`, `params: list \| None`, `http_action: str = "POST"` | Call any JD API endpoint not wrapped above (e.g. premium accounts, captcha, reconnect, speed-limit). `path` like `/downloadsV2/setPriority`; `params` is the positional argument list that endpoint expects. |
 
-16 + 3 + 6 + 5 + 3 + 3 + 8 + 5 + 2 + 3 + 5 + 1 = **60 tools**.
+### yt-dlp backend (2)
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `ytdlp_download` | `url: str`, `dest: str \| None`, `audio_only: bool = False`, `cookies_from_browser: str \| None`, `cookies_file: str \| None` | Download a URL directly via yt-dlp (thousands of video/social sites); bypasses JDownloader. For private/login-gated content pass `cookies_from_browser` (chrome \| firefox \| edge \| ... — browser must be CLOSED on Windows) or `cookies_file` (a Netscape cookies.txt path — works while the browser is open). |
+| `smart_download` | `url: str`, `dest: str \| None`, `audio_only: bool = False`, `backend: str \| None`, `cookies_from_browser: str \| None`, `cookies_file: str \| None` | Auto-routes the backend by site: video/social (tiktok, youtube, x, instagram, reddit, ...) -> yt-dlp; premium hosters/containers -> JDownloader. Override with `backend='ytdlp'\|'jd'`. |
+
+16 + 3 + 6 + 5 + 3 + 3 + 8 + 5 + 2 + 3 + 5 + 1 + 2 = **62 tools**.
 
 ## Agent lifecycle
 
@@ -270,6 +282,27 @@ leaves nothing queued (`timed_out` flags if the check itself ran out of time).
 3. download(urls, dest=...)
 ```
 
+## Downloading video / social (yt-dlp)
+
+`smart_download(url)` picks the backend per URL: known video/social hosts
+(tiktok, youtube, x/twitter, instagram, facebook, reddit, vimeo, twitch,
+soundcloud, ...) route to `ytdlp_download`; everything else routes to
+JDownloader's `download`. Override with `backend='ytdlp'|'jd'`, or call
+`ytdlp_download` directly to skip the router.
+
+**Private/login-gated content** (your own TikTok videos, members-only posts)
+needs cookies — pick one:
+- `cookies_from_browser='chrome'|'firefox'|'edge'|...` — reads that browser's
+  cookie store directly. On Windows the browser must be **closed** first (it
+  locks the cookie DB while running).
+- `cookies_file='path/to/cookies.txt'` — a Netscape-format cookies file
+  exported via a "Get cookies.txt" browser extension. Works while the browser
+  stays open.
+
+**ffmpeg must be on PATH** for `audio_only=True` (audio extraction) and for
+merging separate video+audio streams on formats that need it — yt-dlp will
+otherwise fail or fall back to a lower-quality single-stream format.
+
 ## Connection modes
 
 Set via `MYJD_CONNECT_MODE` in `.env` (default `relay`):
@@ -302,6 +335,9 @@ Set via `MYJD_CONNECT_MODE` in `.env` (default `relay`):
    ```bash
    uv sync
    ```
+   Deps: `mcp`, `myjdapi`, `requests`, `yt-dlp`. For the yt-dlp backend, also
+   put `ffmpeg` on PATH (needed for `audio_only` extraction and video+audio
+   merges) — JDownloader-only usage doesn't need it.
 
 ## Verify
 
