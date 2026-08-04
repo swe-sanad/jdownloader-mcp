@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 import time
 import uuid
 from collections import Counter
@@ -604,9 +606,32 @@ class JDClient:
         return {"interface": interface, "key": key, "value": value}
 
     # ---- list cleanup ------------------------------------------------------
-    def clear_linkgrabber(self) -> dict:
+    def clear_linkgrabber(self, backup: bool = True) -> dict:
+        """Clear the ENTIRE linkgrabber. By default (backup=True) it first saves
+        every link URL to a backup file, so the wipe is recoverable via
+        restore_linkgrabber(backup_file)."""
+        backup_file, count = None, 0
+        if backup:
+            links = self._call("linkgrabber", "query_links",
+                               [{"url": True, "maxResults": -1}]) or []
+            urls = [l.get("url") for l in links if l.get("url")]
+            count = len(urls)
+            if urls:
+                backup_file = _write_backup("linkgrabber", urls)
         self._call("linkgrabber", "clear_list")
-        return {"cleared": "linkgrabber"}
+        return {"cleared": "linkgrabber", "backed_up": count,
+                "backup_file": backup_file}
+
+    def restore_linkgrabber(self, backup_file: str) -> dict:
+        """Re-add links from a backup file written by clear_linkgrabber."""
+        try:
+            with open(backup_file, encoding="utf-8") as f:
+                urls = [ln.strip() for ln in f if ln.strip()]
+        except OSError as exc:
+            raise JDError(f"Cannot read backup file {backup_file}: {exc}") from exc
+        if urls:
+            self.add_links(urls)
+        return {"restored": len(urls), "backup_file": backup_file}
 
     _CLEAN_ACTIONS = {
         "finished": "DELETE_FINISHED", "offline": "DELETE_OFFLINE",
@@ -696,6 +721,70 @@ class JDClient:
                 return {"changed": False, "timed_out": True,
                         "signature": snap["signature"], "snapshot": snap}
             time.sleep(poll)
+
+    def recommend(self) -> dict:
+        """Turn the current queue state into prioritized, actionable fixes — the
+        troubleshooting knowledge (offline links, anti-bot/plugin hosts, captchas,
+        stopped-with-pending, low disk, bad accounts) encoded as recommendations
+        an agent can act on. Priority 1 = most urgent."""
+        m = self.monitor()
+        c = m["counts"]
+        recs: list[dict] = []
+        if m["captchas_pending"]:
+            recs.append({"priority": 1,
+                         "issue": f"{m['captchas_pending']} captcha(s) waiting",
+                         "action": "get_captcha then answer_captcha",
+                         "why": "A human-solvable captcha is blocking downloads."})
+        if c["error"]:
+            recs.append({"priority": 1, "issue": f"{c['error']} dead/errored links",
+                         "action": "clean_downloads", "args": {"what": "offline"},
+                         "why": "Offline/'File not found' links never download and "
+                                "clog the queue."})
+        if c["blocked"]:
+            host, n = next(iter(m["blocked_by_host"].items()),
+                           ("?", c["blocked"]))
+            recs.append({"priority": 2,
+                         "issue": f"{n} links blocked (host {host})",
+                         "action": "update_jd, else disable that host's links",
+                         "why": "Anti-bot / outdated-plugin hosts premature-stop "
+                                "and stall the queue. Try update_jd; if it "
+                                "persists, set_enabled(false) those links."})
+        if m["dialogs_pending"]:
+            recs.append({"priority": 2,
+                         "issue": f"{m['dialogs_pending']} dialog(s) waiting",
+                         "action": "list_dialogs then answer_dialog",
+                         "why": "JD is waiting on an interactive prompt."})
+        if m["state"] != "RUNNING" and c["pending"] and not c["downloading"]:
+            recs.append({"priority": 3,
+                         "issue": "queue stopped with pending links",
+                         "action": "control_downloads", "args": {"action": "start"},
+                         "why": "There are startable links but the controller is "
+                                "stopped."})
+        try:
+            low = [d["path"] for d in self.get_storage_info()["drives"]
+                   if (d.get("free_gb") or 1e9) < 5]
+            if low:
+                recs.append({"priority": 2, "issue": f"low disk: {low}",
+                             "action": "free space or set_download_dir elsewhere",
+                             "why": "Downloads can fail when the target drive fills."})
+        except MYJDException:
+            pass
+        try:
+            bad = [a.get("hostname") for a in self.list_accounts()["accounts"]
+                   if not a.get("valid") or not a.get("enabled")]
+            if bad:
+                recs.append({"priority": 3,
+                             "issue": f"account(s) invalid/disabled: {bad}",
+                             "action": "refresh_accounts or set_account_enabled",
+                             "why": "A premium host won't work without a valid, "
+                                    "enabled account."})
+        except MYJDException:
+            pass
+        recs.sort(key=lambda r: r["priority"])
+        return {"state": m["state"], "speed_bps": m["speed_bps"],
+                "recommendations": recs,
+                "summary": recs[0]["issue"] if recs
+                else "queue healthy — nothing to do"}
 
     def diagnose_queue(self, top: int = 15) -> dict:
         """One-shot health summary of the download queue: totals, and the
@@ -858,6 +947,16 @@ class JDClient:
             # These config keys are guessed; None may mean "unset" OR "wrong key".
             "custom_path_keys_unverified": True,
         }
+
+
+def _write_backup(kind: str, urls: list[str]) -> str:
+    """Write URLs to a timestamped backup file under the OS temp dir."""
+    d = os.path.join(tempfile.gettempdir(), "jdmcp-backups")
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, f"{kind}-{int(time.time())}.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(urls))
+    return path
 
 
 def _download_category(l: dict) -> str:

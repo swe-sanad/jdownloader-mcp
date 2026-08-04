@@ -739,10 +739,61 @@ def test_set_config_reports_success_when_write_ok_but_reread_fails():
 
 
 # --- v0.3 tier A: cleanup + update ------------------------------------------
-def test_clear_linkgrabber():
+def test_clear_linkgrabber_backs_up_then_clears(tmp_path, monkeypatch):
+    monkeypatch.setattr("jdownloader_mcp.client.tempfile.gettempdir",
+                        lambda: str(tmp_path))
     client, jd, device = make_client()
-    assert client.clear_linkgrabber() == {"cleared": "linkgrabber"}
+    device.linkgrabber.query_links.return_value = [
+        {"url": "http://a/1"}, {"url": "http://a/2"}]
+    out = client.clear_linkgrabber()
     device.linkgrabber.clear_list.assert_called_once_with()
+    assert out["backed_up"] == 2 and out["backup_file"]
+    with open(out["backup_file"], encoding="utf-8") as f:
+        assert f.read().splitlines() == ["http://a/1", "http://a/2"]
+
+
+def test_clear_linkgrabber_no_backup():
+    client, jd, device = make_client()
+    out = client.clear_linkgrabber(backup=False)
+    device.linkgrabber.query_links.assert_not_called()   # skipped the backup
+    device.linkgrabber.clear_list.assert_called_once_with()
+    assert out["backed_up"] == 0
+
+
+def test_restore_linkgrabber_readds(tmp_path):
+    client, jd, device = make_client()
+    bf = tmp_path / "bk.txt"
+    bf.write_text("http://a/1\nhttp://a/2\n", encoding="utf-8")
+    out = client.restore_linkgrabber(str(bf))
+    assert out["restored"] == 2
+    (params,), _ = device.linkgrabber.add_links.call_args
+    assert params[0]["links"] == "http://a/1\nhttp://a/2"
+
+
+def test_restore_linkgrabber_missing_file_raises():
+    client, jd, device = make_client()
+    with pytest.raises(JDError):
+        client.restore_linkgrabber("/no/such/file.txt")
+
+
+def test_recommend_prioritizes_fixes():
+    client, jd, device = make_client()
+    device.toolbar.get_status.return_value = {"state": "STOPPED_STATE", "speed": 0}
+    device.update.is_update_available.return_value = False
+    device.downloads.query_links.return_value = [
+        {"finished": False, "enabled": True, "status": "File not found"},   # error
+        {"finished": False, "enabled": True, "host": "tiktok.com",
+         "status": "Try restarting this link (plugin outdated?)"},          # blocked
+    ]
+    device.captcha.list.return_value = [{"id": 1}]      # captcha -> priority 1
+    device.dialogs.list.return_value = []
+    device.system.get_storage_info.return_value = []
+    device.accounts.list_accounts.return_value = []
+    out = client.recommend()
+    actions = [r["action"] for r in out["recommendations"]]
+    assert out["recommendations"][0]["priority"] == 1   # captcha/error first
+    assert any("clean_downloads" in a for a in actions)  # offline links flagged
+    assert any("update_jd" in a for a in actions)        # blocked host flagged
 
 
 @pytest.mark.parametrize("what,action", [

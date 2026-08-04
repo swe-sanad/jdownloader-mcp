@@ -384,10 +384,25 @@ def set_config(interface: str, key: str, value: str | int | bool) -> dict:
 
 # --- list cleanup ------------------------------------------------------------
 @mcp.tool()
-def clear_linkgrabber() -> dict:
-    """Clear the ENTIRE linkgrabber list. Irreversible — removes every
-    not-yet-queued link."""
-    return _run(lambda: _get_client().clear_linkgrabber())
+def clear_linkgrabber(backup: bool = True) -> dict:
+    """Clear the ENTIRE linkgrabber list. With backup=True (default) it first
+    saves every link URL to a backup file (returned as backup_file) so the wipe
+    is recoverable via restore_linkgrabber."""
+    return _run(lambda: _get_client().clear_linkgrabber(backup))
+
+
+@mcp.tool()
+def restore_linkgrabber(backup_file: str) -> dict:
+    """Re-add links from a backup file written by clear_linkgrabber."""
+    return _run(lambda: _get_client().restore_linkgrabber(backup_file))
+
+
+@mcp.tool()
+def recommend() -> dict:
+    """Turn the current queue state into prioritized, actionable fixes (offline
+    links, anti-bot/plugin hosts, waiting captchas, stopped-with-pending, low
+    disk, bad accounts). Priority 1 = most urgent. The 'what should I do?' tool."""
+    return _run(lambda: _get_client().recommend())
 
 
 @mcp.tool()
