@@ -28,26 +28,158 @@ add_links / add_container ─▶ LINKGRABBER ─(move_to_downloads)─▶ DOWNLO
 Item IDs (`uuid`) come from the `list_*` tools; most tools take
 `package_ids` / `link_ids` plus a `stage` (`linkgrabber` | `downloads`).
 
+See **[Agent lifecycle](#agent-lifecycle)** below for worked tool-call flows,
+and the full **[tool reference](#tools-34)** for every parameter.
+
 ## Tools (34)
 
-**Lifecycle** — `add_links` · `add_container` · `list_linkgrabber` ·
-`list_downloads` · `status` · `wait_for` · `move_to_downloads` ·
-`control_downloads` · `force_start` · `set_priority` · `set_enabled` ·
-`get_directories` · `set_download_dir` · `set_extraction` · `remove` · `reset`
+Every tool returns `{"ok": true, "result": ...}` on success or
+`{"ok": false, "error": "..."}` on failure — no tool raises.
 
-**Ergonomic** — `download` (one-shot add→queue→start) · `check_availability`
-(online/offline without queueing) · `find` (name → uuid across both lists)
+### Lifecycle (16)
 
-**Accounts** — `list_accounts` · `list_premium_hosters` · `add_account` ·
-`remove_accounts` · `set_account_enabled` · `refresh_accounts`
+| Tool | Parameters | Description |
+|---|---|---|
+| `add_links` | `urls: list[str]`, `package: str \| None`, `destination_folder: str \| None`, `priority: str = "DEFAULT"`, `extract_password: str \| None`, `download_password: str \| None`, `autostart: bool = False` | Add URLs to the linkgrabber. `autostart=True` moves them straight to the download queue once resolved. `priority`: HIGHEST..LOWEST. |
+| `add_container` | `container_type: str`, `content: str` | Add a link container (`container_type`: DLC \| RSDF \| CCF) by its content. |
+| `list_linkgrabber` | — | List linkgrabber packages+links (online/offline status) and whether JD is still collecting. Use the `uuid` fields to act on items. |
+| `list_downloads` | — | List download-queue packages with `progress_pct`, speed, ETA, status, and save path (`saveTo`). The workhorse for polling. |
+| `status` | — | Overall dashboard: state, running/paused, aggregate speed (bytes/s), premium, speed-limit state, bytes downloaded, and `update_available`. |
+| `wait_for` | `package_id: str`, `timeout_s: int = 60` | Bounded poll of one download package (cap 120s). Returns finished / failed / stalled / still_running / not_found — finished/failed/stalled are terminal, re-call only on still_running. |
+| `move_to_downloads` | `package_ids: list[str] \| None`, `link_ids: list[str] \| None` | Promote resolved linkgrabber items to the download queue. |
+| `control_downloads` | `action: str` | Global queue control. `action`: start \| stop \| pause \| resume. |
+| `force_start` | `package_ids: list[str] \| None`, `link_ids: list[str] \| None` | Force the given items to download now, bypassing queue/connection limits. |
+| `set_priority` | `priority: str`, `stage: str = "linkgrabber"`, `package_ids: list[str] \| None`, `link_ids: list[str] \| None` | Set priority (HIGHEST..LOWEST) on items in the given stage (linkgrabber \| downloads). |
+| `set_enabled` | `enabled: bool`, `stage: str = "downloads"`, `package_ids: list[str] \| None`, `link_ids: list[str] \| None` | Enable/disable items in the given stage (linkgrabber \| downloads). |
+| `get_directories` | `package_ids: list[str] \| None` | Per-package save paths + the default download folder + extraction settings (extension enabled, custom extract path). |
+| `set_download_dir` | `directory: str`, `package_ids: list[str]` | Set the download directory for the given download-queue packages. |
+| `set_extraction` | `enabled: bool \| None`, `custom_path: str \| None` | Toggle the extraction extension and/or set a custom extract path. |
+| `remove` | `stage: str = "downloads"`, `package_ids: list[str] \| None`, `link_ids: list[str] \| None`, `from_disk: bool = False` | Remove items from a list. `from_disk=True` (downloads only) also deletes the files from disk. |
+| `reset` | `package_ids: list[str] \| None`, `link_ids: list[str] \| None` | Reset download-queue items so they re-download from scratch. |
 
-**System / control** — `get_storage_info` · `restart_jd` · `get_speed_limit` ·
-`set_speed_limit` · `reconnect`
+### Ergonomic / composite (3)
 
-**Captcha (human-in-the-loop)** — `list_captchas` · `get_captcha` ·
-`answer_captcha`
+| Tool | Parameters | Description |
+|---|---|---|
+| `download` | `urls: list[str]`, `dest: str \| None`, `package: str \| None`, `priority: str = "DEFAULT"` | One-shot download: add URLs, auto-move to the queue, start, and return the resulting download package. The common case in a single call. |
+| `check_availability` | `urls: list[str]` | Check whether URLs are online (and their size) WITHOUT queueing them. Resolves in the linkgrabber, reports per-link availability, then cleans up. |
+| `find` | `query: str` | Find packages by name substring across both lists -> uuid + stage. |
 
-**Escape hatch** — `raw_action` (any JD API endpoint not wrapped above).
+### Accounts / premium hosters (6)
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `list_accounts` | — | List premium/hoster accounts: hostname, username, valid, traffic left, expiry (-1 = unlimited/none), enabled, uuid. |
+| `list_premium_hosters` | `filter: str \| None`, `limit: int = 100` | List hosters JDownloader supports (optionally filtered by substring). |
+| `add_account` | `hoster: str`, `username: str`, `password: str` | Add a premium/hoster account. The password is a hoster credential supplied by the user; it travels through the My.JDownloader relay (end-to-end encrypted) to your JDownloader instance and is never stored by this server. |
+| `remove_accounts` | `account_ids: list[str]` | Remove hoster accounts by uuid. Irreversible — re-adding requires the credentials again. |
+| `set_account_enabled` | `enabled: bool`, `account_ids: list[str]` | Enable or disable hoster accounts by uuid. Disabling can stop in-flight premium downloads that rely on the account. |
+| `refresh_accounts` | `account_ids: list[str] \| None` | Refresh hoster account status/traffic (all accounts if none given). |
+
+### System / control (5)
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `get_storage_info` | — | Free/total disk per drive (with `free_gb` and `used_pct`) — check before a large download. |
+| `restart_jd` | — | Restart the JDownloader application (recovery). |
+| `get_speed_limit` | — | Current download speed-limit state: enabled + limit in bytes/s. |
+| `set_speed_limit` | `enabled: bool`, `bytes_per_sec: int \| None` | Enable/disable the download speed limit and optionally set it (bytes/s). |
+| `reconnect` | — | Trigger a router reconnect to get a new IP (resets some hoster limits). |
+
+### Captcha — human-in-the-loop (3)
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `list_captchas` | — | List captchas JDownloader is currently waiting on. |
+| `get_captcha` | `captcha_id: str` | Fetch a pending captcha (image data) for a human to solve. |
+| `answer_captcha` | `captcha_id: str`, `solution: str` | Submit a human-provided solution for a pending captcha. |
+
+### Escape hatch (1)
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `raw_action` | `path: str`, `params: list \| None`, `http_action: str = "POST"` | Call any JD API endpoint not wrapped above (e.g. premium accounts, captcha, reconnect, speed-limit). `path` like `/downloadsV2/setPriority`; `params` is the positional argument list that endpoint expects. |
+
+16 + 3 + 6 + 5 + 3 + 1 = **34 tools**.
+
+## Agent lifecycle
+
+JDownloader keeps **two separate lists**. Understanding this is the key to
+using the tools correctly:
+
+1. **Linkgrabber** — a staging area. `add_links` / `add_container` drop URLs
+   here; JD resolves them (checks online/offline, size, host) in the
+   background. Inspect with `list_linkgrabber`.
+2. **Downloads queue** — the actual download engine. Nothing downloads until
+   an item is here. Promote resolved linkgrabber items with
+   `move_to_downloads`, or add with `autostart=True` / use the `download`
+   tool to skip straight there. Inspect and poll with `list_downloads` /
+   `status` / `wait_for`.
+
+`uuid` values returned by any `list_*` tool are the IDs (`package_ids` /
+`link_ids`) that every other tool expects — there is no other way to get an
+ID.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Linkgrabber: add_links / add_container
+    Linkgrabber --> Linkgrabber: list_linkgrabber (resolving)
+    Linkgrabber --> Downloads: move_to_downloads
+    Linkgrabber --> [*]: remove (discard)
+    Downloads --> Downloads: control_downloads / force_start / set_priority
+    Downloads --> Downloads: list_downloads / status / wait_for (poll)
+    Downloads --> Finished: wait_for -> "finished"
+    Downloads --> Failed: wait_for -> "failed" / "stalled"
+    Finished --> [*]: remove / get_directories
+    Failed --> Downloads: reset (retry)
+    Failed --> [*]: remove
+```
+
+**Polling pattern:** `list_downloads` / `status` are the workhorses — call
+them as often as you like. `wait_for` is a bounded convenience (hard-capped
+at 120s server-side); for anything longer, loop: call `wait_for`, and if it
+returns `still_running`, call it again. A `stalled` result means the item is
+idle with no progress (captcha / reconnect needed / all links offline) —
+don't re-poll blindly, investigate first (e.g. `list_captchas`).
+
+### "Just download this" (fire and forget)
+
+```
+1. download(urls=[...])              # add + auto-queue + start in one call
+2. wait_for(package_id)              # poll until finished/failed/stalled
+3. get_directories(package_ids)      # confirm where the files landed
+```
+For a fast preflight check without committing to a download, use
+`check_availability(urls)` first — it reports online/offline + size and
+leaves nothing queued (`timed_out` flags if the check itself ran out of time).
+
+### "Careful lifecycle" (inspect before committing)
+
+```
+1. add_links(urls, package="my-set")
+2. list_linkgrabber()                # confirm links resolved online, get uuid
+3. move_to_downloads(package_ids=[uuid])
+4. force_start(package_ids=[uuid])   # or control_downloads("start")
+5. wait_for(package_id=uuid)
+6. remove(stage="downloads", package_ids=[uuid])   # cleanup once finished
+```
+
+### "Manage premium accounts"
+
+```
+1. list_accounts()                          # see current hosters, validity, traffic
+2. add_account(hoster, username, password)  # add a new one, or:
+   set_account_enabled(enabled, account_ids) # temporarily disable one, or:
+   refresh_accounts(account_ids)             # re-check traffic/validity
+```
+
+### "Precondition checks" (before a large or unattended download)
+
+```
+1. get_storage_info()   # confirm free_gb on the target drive
+2. list_accounts()      # confirm the needed hoster account is valid/enabled
+3. download(urls, dest=...)
+```
 
 ## Setup
 
