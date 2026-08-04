@@ -11,8 +11,9 @@ links.** JDownloader stays the moat for that case — but plain video/social
 URLs (TikTok, YouTube, X, Instagram, Reddit, ...) are often where JD's
 plugins fall behind (anti-bot walls, "plugin outdated"). For those, the
 server also carries a **yt-dlp backend** and a `smart_download` router that
-picks the right backend per URL, so the agent can finish the download either
-way instead of stopping at "left to the shell."
+tries JDownloader first and auto-falls-back to yt-dlp when a link breaks, so
+the agent can finish the download either way instead of stopping at "left to
+the shell."
 
 Thin wrapper over [`myjdapi`](https://github.com/mmarquezs/My.Jdownloader-API-Python-Library)
 and [`yt-dlp`](https://github.com/yt-dlp/yt-dlp); built on the `mcp` 1.x FastMCP API.
@@ -175,7 +176,7 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 | Tool | Parameters | Description |
 |---|---|---|
 | `ytdlp_download` | `url: str`, `dest: str \| None`, `audio_only: bool = False`, `cookies_from_browser: str \| None`, `cookies_file: str \| None` | Download a URL directly via yt-dlp (thousands of video/social sites); bypasses JDownloader. For private/login-gated content pass `cookies_from_browser` (chrome \| firefox \| edge \| ... — browser must be CLOSED on Windows) or `cookies_file` (a Netscape cookies.txt path — works while the browser is open). |
-| `smart_download` | `url: str`, `dest: str \| None`, `audio_only: bool = False`, `backend: str \| None`, `cookies_from_browser: str \| None`, `cookies_file: str \| None` | Auto-routes the backend by site: video/social (tiktok, youtube, x, instagram, reddit, ...) -> yt-dlp; premium hosters/containers -> JDownloader. Override with `backend='ytdlp'\|'jd'`. |
+| `smart_download` | `url: str`, `dest: str \| None`, `audio_only: bool = False`, `backend: str \| None`, `cookies_from_browser: str \| None`, `cookies_file: str \| None`, `jd_wait_s: int = 45` | Known video/social sites (tiktok, youtube, x, instagram, reddit, ...) go straight to yt-dlp. Everything else is tried on JDownloader **first**; if the link breaks within `jd_wait_s` (offline / error / plugin-outdated / stalled) it auto-falls-back to yt-dlp. Override with `backend='ytdlp'\|'jd'` to force one engine (strict, no fallback). |
 
 16 + 3 + 6 + 5 + 3 + 3 + 8 + 5 + 2 + 3 + 5 + 1 + 2 = **62 tools**.
 
@@ -284,11 +285,17 @@ leaves nothing queued (`timed_out` flags if the check itself ran out of time).
 
 ## Downloading video / social (yt-dlp)
 
-`smart_download(url)` picks the backend per URL: known video/social hosts
-(tiktok, youtube, x/twitter, instagram, facebook, reddit, vimeo, twitch,
-soundcloud, ...) route to `ytdlp_download`; everything else routes to
-JDownloader's `download`. Override with `backend='ytdlp'|'jd'`, or call
-`ytdlp_download` directly to skip the router.
+`smart_download(url)` is JDownloader-first with an auto-fallback to yt-dlp.
+Known video/social hosts (tiktok, youtube, x/twitter, instagram, facebook,
+reddit, vimeo, twitch, soundcloud, ...) route straight to `ytdlp_download`.
+Everything else is tried on JDownloader's `download` first; if that link
+breaks within `jd_wait_s` seconds (default 45 — offline / error /
+plugin-outdated / stalled), the failed JD entry is auto-removed and the URL
+falls back to `ytdlp_download`. The result carries `"routed_to": "jd"` when
+JD is handling it, or `"routed_to": "jd->ytdlp"` plus `jd_outcome`/`jd_reason`
+when a fallback happened. Override with `backend='ytdlp'|'jd'` to force one
+engine (strict, no fallback), or call `ytdlp_download` directly to skip the
+router.
 
 **Private/login-gated content** (your own TikTok videos, members-only posts)
 needs cookies — pick one:
