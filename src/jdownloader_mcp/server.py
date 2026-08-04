@@ -348,6 +348,167 @@ def reconnect() -> dict:
     return _run(lambda: _get_client().reconnect())
 
 
+# --- config (generic settings access) ----------------------------------------
+@mcp.tool()
+def get_config(interface: str, key: str) -> dict:
+    """Read one JDownloader config value. `interface` is a settings interface
+    name (e.g. org.jdownloader.settings.GeneralSettings); find keys with
+    list_config."""
+    return _run(lambda: _get_client().get_config(interface, key))
+
+
+@mcp.tool()
+def list_config(filter: str | None = None, limit: int = 200) -> dict:
+    """List JD config entries (interface/key/value), optionally filtered by
+    substring. JD exposes ~2200 keys — always pass a filter and expect `total`
+    to exceed `limit`."""
+    return _run(lambda: _get_client().list_config(filter, limit))
+
+
+@mcp.tool()
+def set_config(interface: str, key: str, value: str | int | bool) -> dict:
+    """Write one JDownloader config value; returns the re-read value. Use
+    list_config/get_config first to confirm the exact interface + key."""
+    return _run(lambda: _get_client().set_config(interface, key, value))
+
+
+# --- list cleanup ------------------------------------------------------------
+@mcp.tool()
+def clear_linkgrabber() -> dict:
+    """Clear the ENTIRE linkgrabber list. Irreversible — removes every
+    not-yet-queued link."""
+    return _run(lambda: _get_client().clear_linkgrabber())
+
+
+@mcp.tool()
+def clear_finished() -> dict:
+    """Remove finished entries from the download list (files stay on disk)."""
+    return _run(lambda: _get_client().clear_finished())
+
+
+@mcp.tool()
+def update_jd() -> dict:
+    """Apply an available JDownloader update and restart it. Disruptive —
+    downloads pause during the restart."""
+    return _run(lambda: _get_client().update_jd())
+
+
+# --- variants (multi-quality links) ------------------------------------------
+@mcp.tool()
+def get_variants(link_id: str) -> dict:
+    """List the variants (audio/video/quality) of a multi-variant link."""
+    return _run(lambda: _get_client().get_variants(link_id))
+
+
+@mcp.tool()
+def set_variant(link_id: str, variant_id: str) -> dict:
+    """Select a variant (from get_variants) for a multi-variant link."""
+    return _run(lambda: _get_client().set_variant(link_id, variant_id))
+
+
+# --- organize ----------------------------------------------------------------
+@mcp.tool()
+def rename(new_name: str, package_id: str | None = None,
+           link_id: str | None = None) -> dict:
+    """Rename a linkgrabber package (package_id) or link (link_id)."""
+    return _run(lambda: _get_client().rename(new_name, package_id, link_id))
+
+
+@mcp.tool()
+def move_to_new_package(
+    new_name: str,
+    package_ids: list[str] | None = None,
+    link_ids: list[str] | None = None,
+    dest: str | None = None,
+    stage: str = "linkgrabber",
+) -> dict:
+    """Move the given items into a new package named `new_name` in the given
+    stage (linkgrabber | downloads)."""
+    return _run(lambda: _get_client().move_to_new_package(
+        new_name, package_ids, link_ids, dest, stage))
+
+
+@mcp.tool()
+def get_download_urls(
+    package_ids: list[str] | None = None,
+    link_ids: list[str] | None = None,
+) -> dict:
+    """Get the resolved original download URLs for the given linkgrabber items."""
+    return _run(lambda: _get_client().get_download_urls(package_ids, link_ids))
+
+
+# --- extensions --------------------------------------------------------------
+@mcp.tool()
+def list_extensions() -> dict:
+    """List JDownloader extensions (id, name, installed, enabled)."""
+    return _run(lambda: _get_client().list_extensions())
+
+
+@mcp.tool()
+def set_extension_enabled(extension_id: str, enabled: bool) -> dict:
+    """Enable or disable a JDownloader extension by id (from list_extensions)."""
+    return _run(lambda: _get_client().set_extension_enabled(
+        extension_id, enabled))
+
+
+# --- dialogs (interactive JD prompts) ----------------------------------------
+@mcp.tool()
+def list_dialogs() -> dict:
+    """List interactive dialogs JDownloader is currently waiting on."""
+    return _run(lambda: _get_client().list_dialogs())
+
+
+@mcp.tool()
+def get_dialog(dialog_id: str) -> dict:
+    """Fetch a pending dialog's details/options."""
+    return _run(lambda: _get_client().get_dialog(dialog_id))
+
+
+@mcp.tool()
+def answer_dialog(dialog_id: str, data: dict) -> dict:
+    """Answer a pending dialog with a data payload (shape per the dialog type)."""
+    return _run(lambda: _get_client().answer_dialog(dialog_id, data))
+
+
+# --- basic-auth accounts (FTP / HTTP) ----------------------------------------
+@mcp.tool()
+def list_basic_auth() -> dict:
+    """List stored FTP/HTTP basic-auth entries."""
+    return _run(lambda: _get_client().list_basic_auth())
+
+
+@mcp.tool()
+def add_basic_auth(auth_type: str, hostmask: str, username: str,
+                   password: str) -> dict:
+    """Add an FTP/HTTP basic-auth entry (auth_type: FTP | HTTP). The password is
+    a user-supplied credential; it travels the My.JDownloader relay
+    (end-to-end encrypted) and is never stored by this server."""
+    return _run(lambda: _get_client().add_basic_auth(
+        auth_type, hostmask, username, password))
+
+
+@mcp.tool()
+def remove_basic_auth(auth_ids: list[str]) -> dict:
+    """Remove FTP/HTTP basic-auth entries by id."""
+    return _run(lambda: _get_client().remove_basic_auth(auth_ids))
+
+
+@mcp.tool()
+def set_account_credentials(account_id: str, username: str,
+                            password: str) -> dict:
+    """Update a hoster account's username/password. The password is a
+    user-supplied credential; it travels the My.JDownloader relay (end-to-end
+    encrypted) and is never stored by this server."""
+    return _run(lambda: _get_client().set_account_credentials(
+        account_id, username, password))
+
+
+@mcp.tool()
+def get_premium_hoster_url(hoster: str) -> dict:
+    """Get the signup/premium URL for a hoster."""
+    return _run(lambda: _get_client().get_premium_hoster_url(hoster))
+
+
 def main() -> None:
     mcp.run()
 

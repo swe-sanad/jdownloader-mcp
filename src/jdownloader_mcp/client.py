@@ -548,6 +548,132 @@ class JDClient:
     def reconnect(self) -> Any:
         return self._call("reconnect", "do_reconnect")
 
+    # ---- config (generic settings access, ~2200 keys) ----------------------
+    def get_config(self, interface: str, key: str) -> dict:
+        try:
+            value = self._call("config", "get", interface, None, key)
+        except (KeyError, TypeError) as exc:
+            raise JDError(f"config get failed for {interface}/{key} "
+                          "(unknown interface or key?)") from exc
+        return {"interface": interface, "key": key, "value": value}
+
+    def list_config(self, filter: str | None = None, limit: int = 200) -> dict:
+        entries = self._call("config", "list") or []
+        if filter:
+            f = filter.lower()
+            entries = [e for e in entries if f in
+                       f"{e.get('interfaceName', '')}.{e.get('key', '')}".lower()]
+        return {"total": len(entries), "entries": [
+            {"interface": e.get("interfaceName"), "key": e.get("key"),
+             "value": e.get("value")} for e in entries[:limit]]}
+
+    def set_config(self, interface: str, key: str, value: Any) -> dict:
+        try:
+            self._call("config", "set", interface, None, key, value)
+        except (KeyError, TypeError) as exc:
+            raise JDError(f"config set failed for {interface}/{key} "
+                          "(unknown interface or key?)") from exc
+        # Write succeeded; re-read to confirm, but don't let a transient read
+        # failure masquerade as a write failure — return the value we set.
+        try:
+            value = self._call("config", "get", interface, None, key)
+        except (KeyError, TypeError):
+            pass
+        return {"interface": interface, "key": key, "value": value}
+
+    # ---- list cleanup ------------------------------------------------------
+    def clear_linkgrabber(self) -> dict:
+        self._call("linkgrabber", "clear_list")
+        return {"cleared": "linkgrabber"}
+
+    def clear_finished(self) -> dict:
+        # Remove finished entries from the download list (files stay on disk).
+        self._call("downloads", "cleanup",
+                   "DELETE_FINISHED", "REMOVE_LINKS_ONLY", "ALL", [], [])
+        return {"cleared": "finished"}
+
+    def update_jd(self) -> Any:
+        """Apply an available JDownloader update and restart it (disruptive)."""
+        return self._call("update", "restart_and_update")
+
+    # ---- variants (multi-quality links, e.g. YouTube) ----------------------
+    def get_variants(self, link_id: str) -> dict:
+        return {"variants": self._call("linkgrabber", "get_variants",
+                                       [str(link_id)]) or []}
+
+    def set_variant(self, link_id: str, variant_id: str) -> Any:
+        # myjdapi's set_variant is an unimplemented stub -> call JD directly.
+        # Endpoint path + param shape are a naming-convention guess, unverified
+        # against a live JD.
+        return self.raw_action("/linkgrabberv2/setVariant",
+                               [str(link_id), variant_id])
+
+    # ---- organize ----------------------------------------------------------
+    def rename(self, new_name: str, package_id: str | None = None,
+               link_id: str | None = None) -> Any:
+        if package_id is not None:
+            return self._call("linkgrabber", "rename_package",
+                              str(package_id), new_name)
+        if link_id is not None:
+            return self._call("linkgrabber", "rename_link",
+                              str(link_id), new_name)
+        raise JDError("rename needs a package_id or link_id.")
+
+    def move_to_new_package(self, new_name: str, package_ids: Any = None,
+                            link_ids: Any = None, dest: str | None = None,
+                            stage: str = "linkgrabber") -> Any:
+        return self._call(_stage_ns(stage), "move_to_new_package",
+                          _ids(link_ids), _ids(package_ids), new_name, dest)
+
+    def get_download_urls(self, package_ids: Any = None,
+                          link_ids: Any = None) -> dict:
+        # url_display_type is JD's UrlDisplayType[] (an array); ORIGIN = source
+        # URL. Array form matches JD's API signature but is unverified live.
+        return {"urls": self._call("linkgrabber", "get_download_urls",
+                                   _ids(link_ids), _ids(package_ids),
+                                   ["ORIGIN"]) or []}
+
+    # ---- extensions --------------------------------------------------------
+    def list_extensions(self) -> dict:
+        return {"extensions": self._call("extensions", "list", [{
+            "id": True, "name": True, "installed": True, "enabled": True,
+            "description": True}]) or []}
+
+    def set_extension_enabled(self, extension_id: str, enabled: bool) -> dict:
+        self._call("extensions", "setEnabled", extension_id, bool(enabled))
+        return {"extension_id": extension_id, "enabled": bool(enabled)}
+
+    # ---- dialogs (interactive JD prompts) ----------------------------------
+    def list_dialogs(self) -> dict:
+        return {"dialogs": self._call("dialogs", "list") or []}
+
+    def get_dialog(self, dialog_id: str) -> Any:
+        return self._call("dialogs", "get", dialog_id)
+
+    def answer_dialog(self, dialog_id: str, data: dict) -> Any:
+        return self._call("dialogs", "answer", dialog_id, data)
+
+    # ---- basic-auth accounts (FTP / HTTP direct auth) ----------------------
+    def list_basic_auth(self) -> dict:
+        return {"basic_auth": self._call("accounts", "list_basic_auth") or []}
+
+    def add_basic_auth(self, auth_type: str, hostmask: str, username: str,
+                       password: str) -> Any:
+        return self._call("accounts", "add_basic_auth", auth_type, hostmask,
+                          username, password)
+
+    def remove_basic_auth(self, auth_ids: Any) -> Any:
+        return self._call("accounts", "remove_basic_auths", _ids(auth_ids))
+
+    def set_account_credentials(self, account_id: str, username: str,
+                                password: str) -> Any:
+        return self._call("accounts", "set_user_name_and_password",
+                          str(account_id), username, password)
+
+    def get_premium_hoster_url(self, hoster: str) -> dict:
+        return {"hoster": hoster, "url": self._call(
+            "accounts", "get_premium_hoster_url", hoster)}
+
     # ---- config / extraction helpers ---------------------------------------
     def _config_get(self, interface: str, key: str) -> Any:
         # Best-effort read. myjdapi's action() does response['data'] blindly, so

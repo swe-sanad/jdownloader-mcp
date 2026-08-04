@@ -661,3 +661,188 @@ def test_load_env_value_keeps_specials_and_equals(tmp_path, monkeypatch):
     monkeypatch.delenv("PW", raising=False)
     load_env(str(env))
     assert os.environ["PW"] == ".!r6ZY=s47FW"   # split on first '=' only
+
+
+# --- v0.3 tier A: config ----------------------------------------------------
+def test_get_config():
+    client, jd, device = make_client()
+    device.config.get.return_value = "D:/dl"
+    out = client.get_config("iface", "key")
+    device.config.get.assert_called_once_with("iface", None, "key")
+    assert out == {"interface": "iface", "key": "key", "value": "D:/dl"}
+
+
+def test_get_config_keyerror_becomes_jderror():
+    client, jd, device = make_client()
+    device.config.get.side_effect = KeyError("data")   # myjdapi error response
+    with pytest.raises(JDError):
+        client.get_config("iface", "badkey")
+
+
+def test_list_config_filters_and_limits():
+    client, jd, device = make_client()
+    device.config.list.return_value = [
+        {"interfaceName": "General", "key": "MaxSpeed", "value": 1},
+        {"interfaceName": "General", "key": "MinSpeed", "value": 2},
+        {"interfaceName": "Other", "key": "Foo", "value": 3},
+    ]
+    out = client.list_config(filter="speed", limit=1)
+    assert out["total"] == 2          # MaxSpeed + MinSpeed match
+    assert len(out["entries"]) == 1   # capped by limit
+    assert out["entries"][0]["interface"] == "General"
+
+
+def test_set_config_writes_and_rereads():
+    client, jd, device = make_client()
+    device.config.get.return_value = 42
+    out = client.set_config("iface", "key", 42)
+    device.config.set.assert_called_once_with("iface", None, "key", 42)
+    assert out["value"] == 42
+
+
+def test_set_config_keyerror_becomes_jderror():
+    client, jd, device = make_client()
+    device.config.set.side_effect = KeyError("data")
+    with pytest.raises(JDError):
+        client.set_config("iface", "bad", 1)
+
+
+def test_set_config_reports_success_when_write_ok_but_reread_fails():
+    # Write succeeds; the confirming re-read fails transiently -> must NOT
+    # masquerade as a write failure; return the value we set.
+    client, jd, device = make_client()
+    device.config.set.return_value = None
+    device.config.get.side_effect = KeyError("data")
+    out = client.set_config("iface", "key", 7)
+    assert out == {"interface": "iface", "key": "key", "value": 7}
+
+
+# --- v0.3 tier A: cleanup + update ------------------------------------------
+def test_clear_linkgrabber():
+    client, jd, device = make_client()
+    assert client.clear_linkgrabber() == {"cleared": "linkgrabber"}
+    device.linkgrabber.clear_list.assert_called_once_with()
+
+
+def test_clear_finished_maps_to_cleanup():
+    client, jd, device = make_client()
+    client.clear_finished()
+    device.downloads.cleanup.assert_called_once_with(
+        "DELETE_FINISHED", "REMOVE_LINKS_ONLY", "ALL", [], [])
+
+
+def test_update_jd():
+    client, jd, device = make_client()
+    client.update_jd()
+    device.update.restart_and_update.assert_called_once_with()
+
+
+# --- v0.3 tier B: variants / organize ---------------------------------------
+def test_get_variants():
+    client, jd, device = make_client()
+    device.linkgrabber.get_variants.return_value = [{"id": "A", "name": "x"}]
+    out = client.get_variants("7")
+    device.linkgrabber.get_variants.assert_called_once_with(["7"])
+    assert out["variants"][0]["id"] == "A"
+
+
+def test_set_variant_uses_raw_action():
+    client, jd, device = make_client()
+    client.set_variant("7", "AAC_256")
+    device.action.assert_called_once_with(
+        "/linkgrabberv2/setVariant", ["7", "AAC_256"], "POST")
+
+
+def test_rename_package_and_link():
+    client, jd, device = make_client()
+    client.rename("New", package_id="9")
+    device.linkgrabber.rename_package.assert_called_once_with("9", "New")
+    client.rename("New2", link_id="3")
+    device.linkgrabber.rename_link.assert_called_once_with("3", "New2")
+
+
+def test_rename_requires_target():
+    client, jd, device = make_client()
+    with pytest.raises(JDError):
+        client.rename("New")
+
+
+def test_move_to_new_package_arg_order():
+    client, jd, device = make_client()
+    client.move_to_new_package("Pkg", package_ids=["p1"], link_ids=["l1"],
+                               dest="D:/x", stage="downloads")
+    device.downloads.move_to_new_package.assert_called_once_with(
+        ["l1"], ["p1"], "Pkg", "D:/x")
+
+
+def test_get_download_urls():
+    client, jd, device = make_client()
+    device.linkgrabber.get_download_urls.return_value = ["http://a/1"]
+    out = client.get_download_urls(link_ids=["l1"])
+    device.linkgrabber.get_download_urls.assert_called_once_with(
+        ["l1"], [], ["ORIGIN"])
+    assert out["urls"] == ["http://a/1"]
+
+
+# --- v0.3 tier B: extensions / dialogs --------------------------------------
+def test_list_extensions():
+    client, jd, device = make_client()
+    device.extensions.list.return_value = [{"id": "e", "enabled": True}]
+    assert client.list_extensions() == {
+        "extensions": [{"id": "e", "enabled": True}]}
+
+
+def test_set_extension_enabled():
+    client, jd, device = make_client()
+    out = client.set_extension_enabled("ext1", False)
+    device.extensions.setEnabled.assert_called_once_with("ext1", False)
+    assert out == {"extension_id": "ext1", "enabled": False}
+
+
+def test_list_dialogs():
+    client, jd, device = make_client()
+    device.dialogs.list.return_value = [1, 2]
+    assert client.list_dialogs() == {"dialogs": [1, 2]}
+
+
+def test_get_and_answer_dialog():
+    client, jd, device = make_client()
+    client.get_dialog("5")
+    device.dialogs.get.assert_called_once_with("5")
+    client.answer_dialog("5", {"ok": True})
+    device.dialogs.answer.assert_called_once_with("5", {"ok": True})
+
+
+# --- v0.3 tier C: basic-auth / account creds --------------------------------
+def test_list_basic_auth():
+    client, jd, device = make_client()
+    device.accounts.list_basic_auth.return_value = [{"id": 1}]
+    assert client.list_basic_auth() == {"basic_auth": [{"id": 1}]}
+
+
+def test_add_basic_auth_arg_order():
+    client, jd, device = make_client()
+    client.add_basic_auth("FTP", "*ftp.example.com*", "user", "pw")
+    device.accounts.add_basic_auth.assert_called_once_with(
+        "FTP", "*ftp.example.com*", "user", "pw")
+
+
+def test_remove_basic_auth():
+    client, jd, device = make_client()
+    client.remove_basic_auth(["1", "2"])
+    device.accounts.remove_basic_auths.assert_called_once_with(["1", "2"])
+
+
+def test_set_account_credentials():
+    client, jd, device = make_client()
+    client.set_account_credentials("99", "u", "p")
+    device.accounts.set_user_name_and_password.assert_called_once_with(
+        "99", "u", "p")
+
+
+def test_get_premium_hoster_url():
+    client, jd, device = make_client()
+    device.accounts.get_premium_hoster_url.return_value = "https://x"
+    out = client.get_premium_hoster_url("mega.nz")
+    device.accounts.get_premium_hoster_url.assert_called_once_with("mega.nz")
+    assert out == {"hoster": "mega.nz", "url": "https://x"}
