@@ -12,7 +12,7 @@ links.** (Plain URLs and video are better served by `aria2c` / `yt-dlp`.)
 Thin wrapper over [`myjdapi`](https://github.com/mmarquezs/My.Jdownloader-API-Python-Library);
 built on the `mcp` 1.x FastMCP API.
 
-> **Status: v0.4.0 — 58 tools.** `monitor()` is the tool for watching a
+> **Status: v0.5.0 — 60 tools.** `monitor()` is the tool for watching a
 > queue over time: a live snapshot for polling — overall state + speed,
 > download counts bucketed by category, active-download progress, and
 > blocked hosts, in one call. The full v0.3 tool surface has now been
@@ -38,9 +38,9 @@ Item IDs (`uuid`) come from the `list_*` tools; most tools take
 `package_ids` / `link_ids` plus a `stage` (`linkgrabber` | `downloads`).
 
 See **[Agent lifecycle](#agent-lifecycle)** below for worked tool-call flows,
-and the full **[tool reference](#tools-58)** for every parameter.
+and the full **[tool reference](#tools-60)** for every parameter.
 
-## Tools (58)
+## Tools (60)
 
 Every tool returns `{"ok": true, "result": ...}` on success or
 `{"ok": false, "error": "..."}` on failure — no tool raises.
@@ -111,13 +111,15 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 | `list_config` | `filter: str \| None`, `limit: int = 200` | List JD config entries (interface/key/value), optionally filtered by substring. JD exposes ~2200 keys — always pass a filter and expect `total` to exceed `limit`. |
 | `set_config` | `interface: str`, `key: str`, `value: str \| int \| bool` | Write one JDownloader config value; returns the re-read value. Use `list_config`/`get_config` first to confirm the exact interface + key. |
 
-### Cleanup, update & diagnostics (6)
+### Cleanup, update & diagnostics (8)
 
 | Tool | Parameters | Description |
 |---|---|---|
-| `clear_linkgrabber` | — | Clear the ENTIRE linkgrabber list. Irreversible — removes every not-yet-queued link. |
+| `clear_linkgrabber` | `backup: bool = True` | Clear the ENTIRE linkgrabber list. With `backup=True` (default) it first saves every link URL to a backup file (returned as `backup_file`) so the wipe is recoverable via `restore_linkgrabber`. |
+| `restore_linkgrabber` | `backup_file: str` | Re-add links from a backup file written by `clear_linkgrabber`. |
 | `clean_downloads` | `what: str = "finished"` | Remove a category of links from the download list (files stay on disk): `what` = finished \| offline \| failed \| disabled \| all. Use `offline` to purge dead "File not found" links clogging a stuck queue. |
 | `diagnose_queue` | — | One-shot health summary of the download queue: totals, unfinished links bucketed by status and host, and pending captcha/dialog counts. The fast way to understand WHY a queue is stuck without dumping every link. |
+| `recommend` | — | Turn the current queue state into prioritized, actionable fixes (offline links, anti-bot/plugin hosts, waiting captchas, stopped-with-pending, low disk, bad accounts). Priority 1 = most urgent. The "what should I do?" tool. |
 | `monitor` | — | Live monitoring snapshot for polling: overall state + speed, download counts bucketed by category (downloading \| pending \| done \| stopped \| error \| blocked), the currently-active downloads with progress/speed/eta, and which hosts are blocked. |
 | `wait_for_change` | `since: str \| None = None`, `timeout_s: int = 600`, `poll_s: int = 15` | Block (server-side) until the queue status changes, then return the new `monitor` snapshot — or `{changed: false, timed_out: true}` after `timeout_s`. The MCP polls internally, so you spend no tokens while waiting and only get woken on a real change. Pass `since` = the last signature you saw; omit to baseline on the current state. Call again after a timeout to keep waiting. |
 | `update_jd` | — | Apply an available JDownloader update and restart it. Disruptive — downloads pause during the restart. |
@@ -163,7 +165,7 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 |---|---|---|
 | `raw_action` | `path: str`, `params: list \| None`, `http_action: str = "POST"` | Call any JD API endpoint not wrapped above (e.g. premium accounts, captcha, reconnect, speed-limit). `path` like `/downloadsV2/setPriority`; `params` is the positional argument list that endpoint expects. |
 
-16 + 3 + 6 + 5 + 3 + 3 + 6 + 5 + 2 + 3 + 5 + 1 = **58 tools**.
+16 + 3 + 6 + 5 + 3 + 3 + 8 + 5 + 2 + 3 + 5 + 1 = **60 tools**.
 
 ## Agent lifecycle
 
@@ -187,13 +189,18 @@ ID.
 `get_config` / `list_config` / `set_config`. Don't try to enumerate it —
 start with `list_config(filter=...)` to find the interface/key you need, then
 `get_config`/`set_config` on that exact pair. **List cleanup:** once you're
-done with a package, `clear_linkgrabber` wipes the whole staging list and
-`clean_downloads` (what = finished \| offline \| failed \| disabled \| all)
-removes a category of entries from the download queue (files stay on disk) —
-both are separate from the per-item `remove` tool above. **Stuck queue?**
-Call `diagnose_queue` first — it buckets unfinished links by status/host and
-surfaces pending captcha/dialog counts in one call, before you reach for
-`list_downloads`/`list_captchas` individually. **Watching a queue over
+done with a package, `clear_linkgrabber` wipes the whole staging list —
+by default it backs up every link URL first (`backup=True`), so the wipe is
+recoverable via `restore_linkgrabber(backup_file)` — and `clean_downloads`
+(what = finished \| offline \| failed \| disabled \| all) removes a category
+of entries from the download queue (files stay on disk) — both are separate
+from the per-item `remove` tool above. **Stuck queue?** Call `diagnose_queue`
+first — it buckets unfinished links by status/host and surfaces pending
+captcha/dialog counts in one call, before you reach for
+`list_downloads`/`list_captchas` individually. Then call `recommend()` for
+the quickest path to an actionable next step — it turns that same queue
+state (offline links, anti-bot/plugin hosts, waiting captchas,
+stopped-with-pending, low disk, bad accounts) into a prioritized fix list. **Watching a queue over
 time?** `monitor` gives the same status/host buckets plus per-download
 progress/speed/eta for active items — it's the one to poll on an interval
 instead of re-calling `diagnose_queue`/`list_downloads` separately. **Token-free
