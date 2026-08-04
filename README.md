@@ -12,11 +12,19 @@ links.** (Plain URLs and video are better served by `aria2c` / `yt-dlp`.)
 Thin wrapper over [`myjdapi`](https://github.com/mmarquezs/My.Jdownloader-API-Python-Library);
 built on the `mcp` 1.x FastMCP API.
 
-> **Status: v0.2.0 — 34 tools, live-verified against JDownloader 2.** 91 mocked
-> unit tests pass, plus a real MCP stdio handshake and the full `smoke_test.py`
-> lifecycle against a live JD2. The v0.2 read/query/account/storage/speed/
-> availability tools were exercised live and hardened via two adversarial code
-> reviews.
+> **Status: v0.3.0 — 55 tools.** The original 34 (v0.2.0) are live-verified
+> against JDownloader 2: 91 mocked unit tests pass, plus a real MCP stdio
+> handshake and the full `smoke_test.py` lifecycle against a live JD2, with
+> read/query/account/storage/speed/availability tools exercised live and
+> hardened via two adversarial code reviews. The 21 new v0.3.0 tools (config,
+> cleanup/update, variants/organize, extensions, dialogs, basic-auth/account
+> creds) are unit-tested with mocks; the safe read tools among them
+> (`get_config`, `list_config`, `list_extensions`, `list_dialogs`,
+> `list_basic_auth`, `get_premium_hoster_url`, etc.) are expected to be
+> live-checked next. `get_download_urls` and `set_variant` have unverified
+> param shapes against a live JD (myjdapi's variant/URL endpoints are thinly
+> documented). `clear_linkgrabber` and `update_jd` are destructive and are
+> unit-tested only — not yet exercised live.
 
 ## Lifecycle
 
@@ -29,9 +37,9 @@ Item IDs (`uuid`) come from the `list_*` tools; most tools take
 `package_ids` / `link_ids` plus a `stage` (`linkgrabber` | `downloads`).
 
 See **[Agent lifecycle](#agent-lifecycle)** below for worked tool-call flows,
-and the full **[tool reference](#tools-34)** for every parameter.
+and the full **[tool reference](#tools-55)** for every parameter.
 
-## Tools (34)
+## Tools (55)
 
 Every tool returns `{"ok": true, "result": ...}` on success or
 `{"ok": false, "error": "..."}` on failure — no tool raises.
@@ -94,13 +102,64 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 | `get_captcha` | `captcha_id: str` | Fetch a pending captcha (image data) for a human to solve. |
 | `answer_captcha` | `captcha_id: str`, `solution: str` | Submit a human-provided solution for a pending captcha. |
 
+### Config (generic settings) (3)
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `get_config` | `interface: str`, `key: str` | Read one JDownloader config value. `interface` is a settings interface name (e.g. `org.jdownloader.settings.GeneralSettings`); find keys with `list_config`. |
+| `list_config` | `filter: str \| None`, `limit: int = 200` | List JD config entries (interface/key/value), optionally filtered by substring. JD exposes ~2200 keys — always pass a filter and expect `total` to exceed `limit`. |
+| `set_config` | `interface: str`, `key: str`, `value: str \| int \| bool` | Write one JDownloader config value; returns the re-read value. Use `list_config`/`get_config` first to confirm the exact interface + key. |
+
+### Cleanup & update (3)
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `clear_linkgrabber` | — | Clear the ENTIRE linkgrabber list. Irreversible — removes every not-yet-queued link. |
+| `clear_finished` | — | Remove finished entries from the download list (files stay on disk). |
+| `update_jd` | — | Apply an available JDownloader update and restart it. Disruptive — downloads pause during the restart. |
+
+### Variants & organize (5)
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `get_variants` | `link_id: str` | List the variants (audio/video/quality) of a multi-variant link. |
+| `set_variant` | `link_id: str`, `variant_id: str` | Select a variant (from `get_variants`) for a multi-variant link. |
+| `rename` | `new_name: str`, `package_id: str \| None`, `link_id: str \| None` | Rename a linkgrabber package (`package_id`) or link (`link_id`). |
+| `move_to_new_package` | `new_name: str`, `package_ids: list[str] \| None`, `link_ids: list[str] \| None`, `dest: str \| None`, `stage: str = "linkgrabber"` | Move the given items into a new package named `new_name` in the given stage (linkgrabber \| downloads). |
+| `get_download_urls` | `package_ids: list[str] \| None`, `link_ids: list[str] \| None` | Get the resolved original download URLs for the given linkgrabber items. |
+
+### Extensions (2)
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `list_extensions` | — | List JDownloader extensions (id, name, installed, enabled). |
+| `set_extension_enabled` | `extension_id: str`, `enabled: bool` | Enable or disable a JDownloader extension by id (from `list_extensions`). |
+
+### Dialogs (3)
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `list_dialogs` | — | List interactive dialogs JDownloader is currently waiting on. |
+| `get_dialog` | `dialog_id: str` | Fetch a pending dialog's details/options. |
+| `answer_dialog` | `dialog_id: str`, `data: dict` | Answer a pending dialog with a data payload (shape per the dialog type). |
+
+### Basic-auth & account credentials (5)
+
+| Tool | Parameters | Description |
+|---|---|---|
+| `list_basic_auth` | — | List stored FTP/HTTP basic-auth entries. |
+| `add_basic_auth` | `auth_type: str`, `hostmask: str`, `username: str`, `password: str` | Add an FTP/HTTP basic-auth entry (`auth_type`: FTP \| HTTP). The password is a user-supplied credential; it travels the My.JDownloader relay (end-to-end encrypted) and is never stored by this server. |
+| `remove_basic_auth` | `auth_ids: list[str]` | Remove FTP/HTTP basic-auth entries by id. |
+| `set_account_credentials` | `account_id: str`, `username: str`, `password: str` | Update a hoster account's username/password. The password is a user-supplied credential; it travels the My.JDownloader relay (end-to-end encrypted) and is never stored by this server. |
+| `get_premium_hoster_url` | `hoster: str` | Get the signup/premium URL for a hoster. |
+
 ### Escape hatch (1)
 
 | Tool | Parameters | Description |
 |---|---|---|
 | `raw_action` | `path: str`, `params: list \| None`, `http_action: str = "POST"` | Call any JD API endpoint not wrapped above (e.g. premium accounts, captcha, reconnect, speed-limit). `path` like `/downloadsV2/setPriority`; `params` is the positional argument list that endpoint expects. |
 
-16 + 3 + 6 + 5 + 3 + 1 = **34 tools**.
+16 + 3 + 6 + 5 + 3 + 3 + 3 + 5 + 2 + 3 + 5 + 1 = **55 tools**.
 
 ## Agent lifecycle
 
@@ -119,6 +178,14 @@ using the tools correctly:
 `uuid` values returned by any `list_*` tool are the IDs (`package_ids` /
 `link_ids`) that every other tool expects — there is no other way to get an
 ID.
+
+**Config surface:** JD exposes its full ~2,200-key settings tree via
+`get_config` / `list_config` / `set_config`. Don't try to enumerate it —
+start with `list_config(filter=...)` to find the interface/key you need, then
+`get_config`/`set_config` on that exact pair. **List cleanup:** once you're
+done with a package, `clear_linkgrabber` wipes the whole staging list and
+`clear_finished` clears completed downloads from the queue (files stay on
+disk) — both are separate from the per-item `remove` tool above.
 
 ```mermaid
 stateDiagram-v2
