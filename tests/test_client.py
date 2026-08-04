@@ -791,6 +791,27 @@ def test_monitor_buckets_counts_and_active():
     assert out["active"][0]["speed_bps"] == 700
     assert out["blocked_by_host"] == {"tiktok.com": 1}
     assert out["speed_bps"] == 700
+    assert len(out["signature"]) == 12          # change-detection signature
+
+
+def test_monitor_signature_ignores_progress_but_tracks_status():
+    # Same status buckets but different progress% -> SAME signature (quiet).
+    # A bucket change -> DIFFERENT signature (emit).
+    client, jd, device = make_client()
+    device.toolbar.get_status.return_value = {"state": "RUNNING", "speed": 1}
+    device.update.is_update_available.return_value = False
+    device.captcha.list.return_value = []
+    device.dialogs.list.return_value = []
+    base = [{"finished": False, "enabled": True, "running": True, "name": "a",
+             "host": "h", "bytesLoaded": 1, "bytesTotal": 10, "speed": 1}]
+    device.downloads.query_links.return_value = base
+    sig1 = client.monitor()["signature"]
+    base[0]["bytesLoaded"] = 9                    # progress only
+    sig2 = client.monitor()["signature"]
+    assert sig1 == sig2                           # progress tick: no change
+    device.downloads.query_links.return_value = base + [
+        {"finished": False, "enabled": True, "status": "File not found"}]
+    assert client.monitor()["signature"] != sig1  # new 'error' bucket: change
 
 
 def test_diagnose_queue_aggregates():

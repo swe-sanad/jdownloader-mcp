@@ -12,7 +12,10 @@ links.** (Plain URLs and video are better served by `aria2c` / `yt-dlp`.)
 Thin wrapper over [`myjdapi`](https://github.com/mmarquezs/My.Jdownloader-API-Python-Library);
 built on the `mcp` 1.x FastMCP API.
 
-> **Status: v0.3.1 — 56 tools.** The full v0.3 tool surface has now been
+> **Status: v0.3.1 — 57 tools.** `monitor()` is the tool for watching a
+> queue over time: a live snapshot for polling — overall state + speed,
+> download counts bucketed by category, active-download progress, and
+> blocked hosts, in one call. The full v0.3 tool surface has now been
 > exercised live against a real JDownloader 2: 24 safe tools (config,
 > cleanup/update, variants/organize, extensions, dialogs, basic-auth/account
 > creds reads, plus the original 34 v0.2.0 lifecycle/query/account tools) are
@@ -35,9 +38,9 @@ Item IDs (`uuid`) come from the `list_*` tools; most tools take
 `package_ids` / `link_ids` plus a `stage` (`linkgrabber` | `downloads`).
 
 See **[Agent lifecycle](#agent-lifecycle)** below for worked tool-call flows,
-and the full **[tool reference](#tools-56)** for every parameter.
+and the full **[tool reference](#tools-57)** for every parameter.
 
-## Tools (56)
+## Tools (57)
 
 Every tool returns `{"ok": true, "result": ...}` on success or
 `{"ok": false, "error": "..."}` on failure — no tool raises.
@@ -108,13 +111,14 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 | `list_config` | `filter: str \| None`, `limit: int = 200` | List JD config entries (interface/key/value), optionally filtered by substring. JD exposes ~2200 keys — always pass a filter and expect `total` to exceed `limit`. |
 | `set_config` | `interface: str`, `key: str`, `value: str \| int \| bool` | Write one JDownloader config value; returns the re-read value. Use `list_config`/`get_config` first to confirm the exact interface + key. |
 
-### Cleanup, update & diagnostics (4)
+### Cleanup, update & diagnostics (5)
 
 | Tool | Parameters | Description |
 |---|---|---|
 | `clear_linkgrabber` | — | Clear the ENTIRE linkgrabber list. Irreversible — removes every not-yet-queued link. |
 | `clean_downloads` | `what: str = "finished"` | Remove a category of links from the download list (files stay on disk): `what` = finished \| offline \| failed \| disabled \| all. Use `offline` to purge dead "File not found" links clogging a stuck queue. |
 | `diagnose_queue` | — | One-shot health summary of the download queue: totals, unfinished links bucketed by status and host, and pending captcha/dialog counts. The fast way to understand WHY a queue is stuck without dumping every link. |
+| `monitor` | — | Live monitoring snapshot for polling: overall state + speed, download counts bucketed by category (downloading \| pending \| done \| stopped \| error \| blocked), the currently-active downloads with progress/speed/eta, and which hosts are blocked. |
 | `update_jd` | — | Apply an available JDownloader update and restart it. Disruptive — downloads pause during the restart. |
 
 ### Variants & organize (5)
@@ -158,7 +162,7 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 |---|---|---|
 | `raw_action` | `path: str`, `params: list \| None`, `http_action: str = "POST"` | Call any JD API endpoint not wrapped above (e.g. premium accounts, captcha, reconnect, speed-limit). `path` like `/downloadsV2/setPriority`; `params` is the positional argument list that endpoint expects. |
 
-16 + 3 + 6 + 5 + 3 + 3 + 4 + 5 + 2 + 3 + 5 + 1 = **56 tools**.
+16 + 3 + 6 + 5 + 3 + 3 + 5 + 5 + 2 + 3 + 5 + 1 = **57 tools**.
 
 ## Agent lifecycle
 
@@ -188,7 +192,10 @@ removes a category of entries from the download queue (files stay on disk) —
 both are separate from the per-item `remove` tool above. **Stuck queue?**
 Call `diagnose_queue` first — it buckets unfinished links by status/host and
 surfaces pending captcha/dialog counts in one call, before you reach for
-`list_downloads`/`list_captchas` individually.
+`list_downloads`/`list_captchas` individually. **Watching a queue over
+time?** `monitor` gives the same status/host buckets plus per-download
+progress/speed/eta for active items — it's the one to poll on an interval
+instead of re-calling `diagnose_queue`/`list_downloads` separately.
 
 ```mermaid
 stateDiagram-v2

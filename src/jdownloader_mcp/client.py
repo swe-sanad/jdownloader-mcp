@@ -6,6 +6,8 @@ the `connector` seam to unit-test the API mapping without a live JDownloader.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 import uuid
 from collections import Counter
@@ -628,15 +630,28 @@ class JDClient:
                     "name": l.get("name"), "host": l.get("host"),
                     "progress_pct": _pct(l.get("bytesLoaded"), l.get("bytesTotal")),
                     "speed_bps": l.get("speed"), "eta_s": l.get("eta")})
+        counts_out = {k: counts.get(k, 0) for k in
+                      ("downloading", "pending", "done", "stopped",
+                       "error", "blocked")}
+        blocked_out = dict(blocked_hosts.most_common(8))
+        captchas = len(self._call("captcha", "list") or [])
+        dialogs = len(self._call("dialogs", "list") or [])
+        # signature over the change-relevant fields only (NOT live progress %),
+        # so a poller can emit ONLY when a status bucket actually changes or a
+        # captcha/dialog appears — for autonomous, quiet-until-something-happens
+        # monitoring. Progress-only ticks keep the same signature.
+        sig_src = json.dumps({"state": st["state"], "counts": counts_out,
+                              "blocked_by_host": blocked_out,
+                              "captchas": captchas, "dialogs": dialogs},
+                             sort_keys=True)
         return {
             "state": st["state"], "speed_bps": st["speed_bps"],
-            "counts": {k: counts.get(k, 0) for k in
-                       ("downloading", "pending", "done", "stopped",
-                        "error", "blocked")},
+            "counts": counts_out,
             "active": active,
-            "blocked_by_host": dict(blocked_hosts.most_common(8)),
-            "captchas_pending": len(self._call("captcha", "list") or []),
-            "dialogs_pending": len(self._call("dialogs", "list") or []),
+            "blocked_by_host": blocked_out,
+            "captchas_pending": captchas,
+            "dialogs_pending": dialogs,
+            "signature": hashlib.md5(sig_src.encode()).hexdigest()[:12],
         }
 
     def diagnose_queue(self, top: int = 15) -> dict:
