@@ -487,6 +487,76 @@ def test_download_timeout_path_reports_not_started(monkeypatch):
     assert out == {"started": False, "package_name": "mine", "state": "resolving"}
 
 
+def _fix_uuid(monkeypatch, hexval):
+    monkeypatch.setattr("jdownloader_mcp.client.uuid.uuid4",
+                        lambda: type("U", (), {"hex": hexval})())
+
+
+def test_add_and_track_downloading(monkeypatch):
+    client, jd, device = make_client()
+    _fix_uuid(monkeypatch, "abcd1234")
+    marker = "jdmcp-fb-abcd1234"
+    device.downloads.query_packages.return_value = [{"name": marker, "uuid": 5}]
+    device.downloads.query_links.return_value = [{"running": True, "finished": False}]
+    out = client.add_and_track("http://x", timeout_s=10)
+    assert out["outcome"] == "downloading" and out["marker"] == marker
+
+
+def test_add_and_track_finished(monkeypatch):
+    client, jd, device = make_client()
+    _fix_uuid(monkeypatch, "abcd1235")
+    marker = "jdmcp-fb-abcd1235"
+    device.downloads.query_packages.return_value = [{"name": marker, "uuid": 5}]
+    device.downloads.query_links.return_value = [{"finished": True}]
+    assert client.add_and_track("http://x")["outcome"] == "finished"
+
+
+def test_add_and_track_failed_blocked(monkeypatch):
+    client, jd, device = make_client()
+    _fix_uuid(monkeypatch, "abcd1236")
+    marker = "jdmcp-fb-abcd1236"
+    device.downloads.query_packages.return_value = [{"name": marker, "uuid": 5}]
+    device.downloads.query_links.return_value = [
+        {"finished": False, "enabled": True, "speed": 0, "bytesLoaded": 0,
+         "status": "Try restarting this link (plugin outdated?)"}]
+    out = client.add_and_track("http://x")
+    assert out["outcome"] == "failed" and "plugin" in out["reason"]
+
+
+def test_add_and_track_failed_offline_in_linkgrabber(monkeypatch):
+    client, jd, device = make_client()
+    _fix_uuid(monkeypatch, "abcd1237")
+    marker = "jdmcp-fb-abcd1237"
+    device.downloads.query_packages.return_value = []              # not queued
+    device.linkgrabber.query_packages.return_value = [
+        {"name": marker, "uuid": 9, "childCount": 1, "availableOnlineCount": 0}]
+    device.linkgrabber.is_collecting.return_value = False
+    out = client.add_and_track("http://x")
+    assert out["outcome"] == "failed" and "offline" in out["reason"]
+
+
+def test_add_and_track_times_out(monkeypatch):
+    client, jd, device = make_client()
+    _fix_uuid(monkeypatch, "abcd1238")
+    device.downloads.query_packages.return_value = []
+    device.linkgrabber.query_packages.return_value = []
+    device.linkgrabber.is_collecting.return_value = True
+    monkeypatch.setattr("jdownloader_mcp.client.time.sleep", lambda *_: None)
+    clk = iter([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    monkeypatch.setattr("jdownloader_mcp.client.time.monotonic", lambda: next(clk))
+    assert client.add_and_track("http://x", timeout_s=5)["outcome"] == "failed"
+
+
+def test_remove_tracked():
+    client, jd, device = make_client()
+    device.downloads.query_packages.return_value = [{"name": "jdmcp-fb-z", "uuid": 1}]
+    device.linkgrabber.query_packages.return_value = [{"name": "jdmcp-fb-z", "uuid": 2}]
+    out = client.remove_tracked("jdmcp-fb-z")
+    device.downloads.remove_links.assert_called_once_with([], [1])
+    device.linkgrabber.remove_links.assert_called_once_with([], [2])
+    assert out["downloads"] == 1 and out["linkgrabber"] == 1
+
+
 def test_check_availability_reports_and_cleans_up(monkeypatch):
     client, jd, device = make_client()
     monkeypatch.setattr("jdownloader_mcp.client.uuid.uuid4",

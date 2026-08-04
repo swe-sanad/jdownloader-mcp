@@ -588,18 +588,31 @@ def ytdlp_download(url: str, dest: str | None = None, audio_only: bool = False,
 def smart_download(url: str, dest: str | None = None, audio_only: bool = False,
                    backend: str | None = None,
                    cookies_from_browser: str | None = None,
-                   cookies_file: str | None = None) -> dict:
-    """Download a URL, auto-routing the backend by site: video/social (tiktok,
-    youtube, x, instagram, reddit, ...) -> yt-dlp; premium hosters / containers
-    -> JDownloader. Override with backend='ytdlp' or 'jd'. cookies_from_browser
-    / cookies_file unlock private/login-gated content on the yt-dlp path."""
+                   cookies_file: str | None = None,
+                   jd_wait_s: int = 45) -> dict:
+    """Download a URL, whatever it takes. Known video/social sites (tiktok,
+    youtube, x, instagram, reddit, ...) go straight to yt-dlp. Everything else is
+    tried on JDownloader FIRST and, if JD's link breaks within jd_wait_s
+    (offline / error / plugin-outdated / stalled), AUTO-FALLS-BACK to yt-dlp.
+    Force one engine with backend='ytdlp' or 'jd' (strict, no fallback).
+    cookies_from_browser / cookies_file unlock private content on the yt-dlp path."""
     def run():
-        which = backend or ("ytdlp" if is_video_host(url) else "jd")
-        if which == "ytdlp":
+        if backend == "ytdlp" or (backend is None and is_video_host(url)):
             return {"routed_to": "ytdlp",
                     **_ytdlp_download(url, dest, audio_only,
                                       cookies_from_browser, cookies_file)}
-        return {"routed_to": "jd", **_get_client().download([url], dest)}
+        if backend == "jd":
+            return {"routed_to": "jd", **_get_client().download([url], dest)}
+        # auto + non-video host: try JD, fall back to yt-dlp when it breaks.
+        c = _get_client()
+        jd = c.add_and_track(url, dest, jd_wait_s)
+        if jd["outcome"] in ("downloading", "finished"):
+            return {"routed_to": "jd", **jd}
+        c.remove_tracked(jd["marker"])          # clear the failed JD entry
+        return {"routed_to": "jd->ytdlp", "jd_outcome": jd["outcome"],
+                "jd_reason": jd.get("reason"),
+                **_ytdlp_download(url, dest, audio_only,
+                                  cookies_from_browser, cookies_file)}
     return _run(run)
 
 

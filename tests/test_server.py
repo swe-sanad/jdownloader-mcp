@@ -100,13 +100,42 @@ def test_smart_download_routes_video_to_ytdlp(monkeypatch):
     assert out["ok"] and out["result"]["routed_to"] == "ytdlp"
 
 
-def test_smart_download_routes_hoster_to_jd(monkeypatch):
+def test_smart_download_backend_jd_is_strict(monkeypatch):
+    # explicit backend='jd' uses download() and does NOT fall back
     class FakeClient:
         def download(self, urls, dest):
             return {"started": True, "urls": urls}
     monkeypatch.setattr(server, "_get_client", lambda: FakeClient())
-    out = server.smart_download("https://mega.nz/file/abc")
+    out = server.smart_download("https://mega.nz/file/abc", backend="jd")
     assert out["ok"] and out["result"]["routed_to"] == "jd"
+
+
+def test_smart_download_auto_jd_success_no_fallback(monkeypatch):
+    class C:
+        def add_and_track(self, url, dest, wait):
+            return {"outcome": "downloading", "marker": "m"}
+        def remove_tracked(self, m):
+            raise AssertionError("should not clean up a working JD download")
+    monkeypatch.setattr(server, "_get_client", lambda: C())
+    out = server.smart_download("https://mega.nz/file/abc")
+    assert out["result"]["routed_to"] == "jd"
+
+
+def test_smart_download_falls_back_to_ytdlp_on_jd_failure(monkeypatch):
+    removed = {}
+
+    class C:
+        def add_and_track(self, url, dest, wait):
+            return {"outcome": "failed", "reason": "blocked", "marker": "m"}
+        def remove_tracked(self, m):
+            removed["m"] = m
+    monkeypatch.setattr(server, "_get_client", lambda: C())
+    monkeypatch.setattr(server, "_ytdlp_download",
+                        lambda *a: {"downloaded": True})
+    out = server.smart_download("https://example.com/file.bin")
+    assert out["result"]["routed_to"] == "jd->ytdlp"
+    assert out["result"]["jd_outcome"] == "failed"
+    assert removed["m"] == "m"          # cleaned up the failed JD entry first
 
 
 def test_smart_download_backend_override(monkeypatch):

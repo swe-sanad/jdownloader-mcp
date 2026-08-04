@@ -426,6 +426,69 @@ class JDClient:
                         "state": "resolving" if lg else "unknown"}
             time.sleep(1)
 
+    def add_and_track(self, url: str, dest: str | None = None,
+                      timeout_s: int = 45, priority: str = "DEFAULT") -> dict:
+        """Add ONE url to JD (autostart) and watch it briefly. Returns
+        {"outcome": "finished"|"downloading"|"failed", "reason"?, "marker",
+        "package"?}. 'downloading' means JD is actively pulling it (hand off to
+        wait_for); 'failed' means offline/error/blocked/stalled — the caller can
+        remove_tracked(marker) and fall back to another backend."""
+        marker = "jdmcp-fb-" + uuid.uuid4().hex[:8]
+        self._call("linkgrabber", "add_links", [{
+            "autostart": True, "links": url, "packageName": marker,
+            "priority": priority, "destinationFolder": dest,
+            "overwritePackagizerRules": True,
+        }])
+        deadline = time.monotonic() + min(max(int(timeout_s), 5), 300)
+        reason = "timeout: never started"
+        while True:
+            dl = next((p for p in self.list_downloads()["packages"]
+                       if p.get("name") == marker), None)
+            if dl:
+                links = self._call("downloads", "query_links", [{
+                    "packageUUIDs": [dl["uuid"]], "status": True,
+                    "finished": True, "running": True, "speed": True,
+                    "bytesLoaded": True, "enabled": True, "maxResults": -1,
+                }]) or []
+                if links:
+                    if all(l.get("finished") for l in links):
+                        return {"outcome": "finished", "marker": marker,
+                                "package": dl}
+                    if any(l.get("running") or (l.get("speed") or 0) > 0
+                           or (l.get("bytesLoaded") or 0) > 0 for l in links):
+                        return {"outcome": "downloading", "marker": marker,
+                                "package": dl}
+                    cats = [_download_category(l) for l in links]
+                    if all(c in ("error", "blocked") for c in cats):
+                        reason = "; ".join(sorted({
+                            str(l.get("status")) for l in links
+                            if l.get("status")})) or "blocked/error"
+                        return {"outcome": "failed", "reason": reason,
+                                "marker": marker}
+            else:
+                lg = next((p for p in self._q_lg_packages()
+                           if p.get("name") == marker), None)
+                if (lg and not bool(self._call("linkgrabber", "is_collecting"))
+                        and (lg.get("childCount") or 0) > 0
+                        and (lg.get("availableOnlineCount") or 0) == 0):
+                    return {"outcome": "failed", "reason": "offline / no online links",
+                            "marker": marker}
+            if time.monotonic() >= deadline:
+                return {"outcome": "failed", "reason": reason, "marker": marker}
+            time.sleep(2)
+
+    def remove_tracked(self, marker: str) -> dict:
+        """Remove a marker package (from add_and_track) from both JD lists."""
+        dl = [p["uuid"] for p in self.list_downloads()["packages"]
+              if p.get("name") == marker]
+        if dl:
+            self._call("downloads", "remove_links", [], dl)
+        lg = [p["uuid"] for p in self._q_lg_packages()
+              if p.get("name") == marker]
+        if lg:
+            self._call("linkgrabber", "remove_links", [], lg)
+        return {"removed": marker, "downloads": len(dl), "linkgrabber": len(lg)}
+
     def check_availability(self, urls: list[str], timeout_s: int = 30) -> dict:
         """Resolve links WITHOUT queueing them: add to the linkgrabber, wait for
         the online/offline check, report per-link availability, then remove the
