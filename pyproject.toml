@@ -1,6 +1,6 @@
 [project]
 name = "jdownloader-mcp"
-version = "0.5.0"
+version = "0.6.0"
 description = "MCP server to drive a local JDownloader 2 through its full download lifecycle"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -8,6 +8,7 @@ dependencies = [
     "mcp>=1.2,<2",
     "myjdapi>=1.1.10",
     "requests>=2.34.2",
+    "yt-dlp>=2026.7.4",
 ]
 
 [project.scripts]

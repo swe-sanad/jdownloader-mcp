@@ -9,6 +9,7 @@ import requests
 import jdownloader_mcp.server as server
 from jdownloader_mcp.client import JDError
 from myjdapi import MYJDException
+from yt_dlp.utils import DownloadError
 
 EXPECTED_TOOLS = {
     # v0.1 lifecycle
@@ -36,6 +37,8 @@ EXPECTED_TOOLS = {
     "list_dialogs", "get_dialog", "answer_dialog",
     "list_basic_auth", "add_basic_auth", "remove_basic_auth",
     "set_account_credentials", "get_premium_hoster_url",
+    # yt-dlp backend
+    "ytdlp_download", "smart_download",
 }
 
 
@@ -83,6 +86,41 @@ def test_run_wraps_network_error():
     out = server._run(
         lambda: (_ for _ in ()).throw(requests.exceptions.ConnectionError("x")))
     assert out["ok"] is False
+
+
+def test_run_wraps_ytdlp_download_error():
+    out = server._run(lambda: (_ for _ in ()).throw(DownloadError("blocked")))
+    assert out["ok"] is False and "blocked" in out["error"]
+
+
+def test_smart_download_routes_video_to_ytdlp(monkeypatch):
+    monkeypatch.setattr(server, "_ytdlp_download",
+                        lambda *a: {"downloaded": True, "url": a[0]})
+    out = server.smart_download("https://www.tiktok.com/@x/video/1")
+    assert out["ok"] and out["result"]["routed_to"] == "ytdlp"
+
+
+def test_smart_download_routes_hoster_to_jd(monkeypatch):
+    class FakeClient:
+        def download(self, urls, dest):
+            return {"started": True, "urls": urls}
+    monkeypatch.setattr(server, "_get_client", lambda: FakeClient())
+    out = server.smart_download("https://mega.nz/file/abc")
+    assert out["ok"] and out["result"]["routed_to"] == "jd"
+
+
+def test_smart_download_backend_override(monkeypatch):
+    monkeypatch.setattr(server, "_ytdlp_download",
+                        lambda *a: {"downloaded": True})
+    out = server.smart_download("https://mega.nz/file/abc", backend="ytdlp")
+    assert out["result"]["routed_to"] == "ytdlp"   # override beats host routing
+
+
+def test_ytdlp_download_tool_wraps_error(monkeypatch):
+    def boom(*a):
+        raise DownloadError("nope")
+    monkeypatch.setattr(server, "_ytdlp_download", boom)
+    assert server.ytdlp_download("https://x")["ok"] is False
 
 
 def test_tool_returns_error_dict_when_client_fails(monkeypatch):

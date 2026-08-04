@@ -11,8 +11,10 @@ from typing import Any, Callable
 
 import requests
 from mcp.server.fastmcp import FastMCP
+from yt_dlp.utils import DownloadError
 
 from .client import JDClient, JDError, load_env
+from .ytdlp import ytdlp_download as _ytdlp_download, is_video_host
 from myjdapi import MYJDException
 
 load_env()
@@ -66,9 +68,11 @@ def _run(fn: Callable[[], Any]) -> Any:
     """Execute a client call, converting known failures into a clean error dict."""
     try:
         return {"ok": True, "result": fn()}
-    except (JDError, MYJDException, requests.exceptions.RequestException) as exc:
+    except (JDError, MYJDException, requests.exceptions.RequestException,
+            DownloadError) as exc:
         # RequestException catches myjdapi's unguarded GET path (lazy connect,
-        # raw_action GET) so even a relay/network failure returns a clean dict.
+        # raw_action GET); DownloadError catches yt-dlp failures — both return a
+        # clean dict instead of a traceback.
         return {"ok": False, "error": str(exc)}
 
 
@@ -562,6 +566,41 @@ def set_account_credentials(account_id: str, username: str,
 def get_premium_hoster_url(hoster: str) -> dict:
     """Get the signup/premium URL for a hoster."""
     return _run(lambda: _get_client().get_premium_hoster_url(hoster))
+
+
+# --- yt-dlp backend (bypass JD's blocked hosts) ------------------------------
+@mcp.tool()
+def ytdlp_download(url: str, dest: str | None = None, audio_only: bool = False,
+                   cookies_from_browser: str | None = None,
+                   cookies_file: str | None = None) -> dict:
+    """Download a URL directly via yt-dlp (thousands of video/social sites) —
+    bypasses JDownloader entirely. Use when JD reports a host blocked or
+    'plugin outdated' (e.g. TikTok/YouTube). For private/login-gated content
+    (your own TikTok videos, members-only posts) authenticate with either
+    cookies_from_browser (chrome|firefox|edge|brave|... — browser must be CLOSED
+    on Windows) or cookies_file (a Netscape cookies.txt path — works while the
+    browser is open). Returns the saved file path."""
+    return _run(lambda: _ytdlp_download(url, dest, audio_only,
+                                        cookies_from_browser, cookies_file))
+
+
+@mcp.tool()
+def smart_download(url: str, dest: str | None = None, audio_only: bool = False,
+                   backend: str | None = None,
+                   cookies_from_browser: str | None = None,
+                   cookies_file: str | None = None) -> dict:
+    """Download a URL, auto-routing the backend by site: video/social (tiktok,
+    youtube, x, instagram, reddit, ...) -> yt-dlp; premium hosters / containers
+    -> JDownloader. Override with backend='ytdlp' or 'jd'. cookies_from_browser
+    / cookies_file unlock private/login-gated content on the yt-dlp path."""
+    def run():
+        which = backend or ("ytdlp" if is_video_host(url) else "jd")
+        if which == "ytdlp":
+            return {"routed_to": "ytdlp",
+                    **_ytdlp_download(url, dest, audio_only,
+                                      cookies_from_browser, cookies_file)}
+        return {"routed_to": "jd", **_get_client().download([url], dest)}
+    return _run(run)
 
 
 def main() -> None:
