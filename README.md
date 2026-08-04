@@ -12,19 +12,17 @@ links.** (Plain URLs and video are better served by `aria2c` / `yt-dlp`.)
 Thin wrapper over [`myjdapi`](https://github.com/mmarquezs/My.Jdownloader-API-Python-Library);
 built on the `mcp` 1.x FastMCP API.
 
-> **Status: v0.3.0 — 55 tools.** The original 34 (v0.2.0) are live-verified
-> against JDownloader 2: 91 mocked unit tests pass, plus a real MCP stdio
-> handshake and the full `smoke_test.py` lifecycle against a live JD2, with
-> read/query/account/storage/speed/availability tools exercised live and
-> hardened via two adversarial code reviews. The 21 new v0.3.0 tools (config,
+> **Status: v0.3.1 — 56 tools.** The full v0.3 tool surface has now been
+> exercised live against a real JDownloader 2: 24 safe tools (config,
 > cleanup/update, variants/organize, extensions, dialogs, basic-auth/account
-> creds) are unit-tested with mocks; the safe read tools among them
-> (`get_config`, `list_config`, `list_extensions`, `list_dialogs`,
-> `list_basic_auth`, `get_premium_hoster_url`, etc.) are expected to be
-> live-checked next. `get_download_urls` and `set_variant` have unverified
-> param shapes against a live JD (myjdapi's variant/URL endpoints are thinly
-> documented). `clear_linkgrabber` and `update_jd` are destructive and are
-> unit-tested only — not yet exercised live.
+> creds reads, plus the original 34 v0.2.0 lifecycle/query/account tools) are
+> live-verified, on top of 91+ mocked unit tests and the full
+> `smoke_test.py` lifecycle. That live pass found and fixed two bugs:
+> `get_download_urls` (now returns each link's `url` via `query_links`) and
+> `get_variants` (now handles non-variant links gracefully) — both are now
+> live-verified working, as is `set_variant`. Destructive tools
+> (`clear_linkgrabber`, `update_jd`, `restart_jd`, `reconnect`) remain
+> unit-tested only by design — not exercised live.
 
 ## Lifecycle
 
@@ -37,9 +35,9 @@ Item IDs (`uuid`) come from the `list_*` tools; most tools take
 `package_ids` / `link_ids` plus a `stage` (`linkgrabber` | `downloads`).
 
 See **[Agent lifecycle](#agent-lifecycle)** below for worked tool-call flows,
-and the full **[tool reference](#tools-55)** for every parameter.
+and the full **[tool reference](#tools-56)** for every parameter.
 
-## Tools (55)
+## Tools (56)
 
 Every tool returns `{"ok": true, "result": ...}` on success or
 `{"ok": false, "error": "..."}` on failure — no tool raises.
@@ -110,12 +108,13 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 | `list_config` | `filter: str \| None`, `limit: int = 200` | List JD config entries (interface/key/value), optionally filtered by substring. JD exposes ~2200 keys — always pass a filter and expect `total` to exceed `limit`. |
 | `set_config` | `interface: str`, `key: str`, `value: str \| int \| bool` | Write one JDownloader config value; returns the re-read value. Use `list_config`/`get_config` first to confirm the exact interface + key. |
 
-### Cleanup & update (3)
+### Cleanup, update & diagnostics (4)
 
 | Tool | Parameters | Description |
 |---|---|---|
 | `clear_linkgrabber` | — | Clear the ENTIRE linkgrabber list. Irreversible — removes every not-yet-queued link. |
-| `clear_finished` | — | Remove finished entries from the download list (files stay on disk). |
+| `clean_downloads` | `what: str = "finished"` | Remove a category of links from the download list (files stay on disk): `what` = finished \| offline \| failed \| disabled \| all. Use `offline` to purge dead "File not found" links clogging a stuck queue. |
+| `diagnose_queue` | — | One-shot health summary of the download queue: totals, unfinished links bucketed by status and host, and pending captcha/dialog counts. The fast way to understand WHY a queue is stuck without dumping every link. |
 | `update_jd` | — | Apply an available JDownloader update and restart it. Disruptive — downloads pause during the restart. |
 
 ### Variants & organize (5)
@@ -159,7 +158,7 @@ Every tool returns `{"ok": true, "result": ...}` on success or
 |---|---|---|
 | `raw_action` | `path: str`, `params: list \| None`, `http_action: str = "POST"` | Call any JD API endpoint not wrapped above (e.g. premium accounts, captcha, reconnect, speed-limit). `path` like `/downloadsV2/setPriority`; `params` is the positional argument list that endpoint expects. |
 
-16 + 3 + 6 + 5 + 3 + 3 + 3 + 5 + 2 + 3 + 5 + 1 = **55 tools**.
+16 + 3 + 6 + 5 + 3 + 3 + 4 + 5 + 2 + 3 + 5 + 1 = **56 tools**.
 
 ## Agent lifecycle
 
@@ -184,8 +183,12 @@ ID.
 start with `list_config(filter=...)` to find the interface/key you need, then
 `get_config`/`set_config` on that exact pair. **List cleanup:** once you're
 done with a package, `clear_linkgrabber` wipes the whole staging list and
-`clear_finished` clears completed downloads from the queue (files stay on
-disk) — both are separate from the per-item `remove` tool above.
+`clean_downloads` (what = finished \| offline \| failed \| disabled \| all)
+removes a category of entries from the download queue (files stay on disk) —
+both are separate from the per-item `remove` tool above. **Stuck queue?**
+Call `diagnose_queue` first — it buckets unfinished links by status/host and
+surfaces pending captcha/dialog counts in one call, before you reach for
+`list_downloads`/`list_captchas` individually.
 
 ```mermaid
 stateDiagram-v2
