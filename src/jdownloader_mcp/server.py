@@ -10,13 +10,12 @@ import os
 from typing import Any, Callable
 
 import requests
-from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
-from .client import JDClient, JDError
+from .client import JDClient, JDError, load_env
 from myjdapi import MYJDException
 
-load_dotenv()
+load_env()
 
 mcp = FastMCP(
     "jdownloader",
@@ -105,14 +104,16 @@ def list_downloads() -> dict:
 
 @mcp.tool()
 def status() -> dict:
-    """Overall download-controller state and aggregate speed (bytes/s)."""
+    """Overall dashboard: state, running/paused, aggregate speed (bytes/s),
+    premium, speed-limit state, bytes downloaded, and update_available."""
     return _run(lambda: _get_client().status())
 
 
 @mcp.tool()
 def wait_for(package_id: str, timeout_s: int = 60) -> dict:
-    """Bounded poll of one download package (cap 120s). Returns finished/failed/
-    still_running/not_found — re-call on still_running."""
+    """Bounded poll of one download package (cap 120s). Returns one of
+    finished / failed / stalled / still_running / not_found. finished, failed
+    and stalled are terminal; re-call only on still_running."""
     return _run(lambda: _get_client().wait_for(package_id, timeout_s))
 
 

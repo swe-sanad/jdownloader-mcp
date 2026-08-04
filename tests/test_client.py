@@ -5,12 +5,13 @@ namespace method got which args, and the shape the client returns.
 """
 from __future__ import annotations
 
+import os
 from unittest.mock import MagicMock
 
 import pytest
 import requests
 
-from jdownloader_mcp.client import JDClient, JDError, _ids, _pct
+from jdownloader_mcp.client import JDClient, JDError, _ids, _pct, load_env
 from myjdapi import (
     MYJDConnectionException,
     MYJDDeviceNotFoundException,
@@ -636,3 +637,27 @@ def test_reconnect():
     client, jd, device = make_client()
     client.reconnect()
     device.reconnect.do_reconnect.assert_called_once_with()
+
+
+# --- stdlib .env loader ------------------------------------------------------
+def test_load_env_parses_and_respects_existing(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text(
+        "# comment\n\nFOO=bar\nQUOTED='q z'\nDQUOTED=\"dq\"\nEXISTING=new\n",
+        encoding="utf-8")
+    monkeypatch.setenv("EXISTING", "keep")
+    for k in ("FOO", "QUOTED", "DQUOTED"):
+        monkeypatch.delenv(k, raising=False)
+    load_env(str(env))
+    assert os.environ["FOO"] == "bar"
+    assert os.environ["QUOTED"] == "q z"       # single quotes stripped
+    assert os.environ["DQUOTED"] == "dq"       # double quotes stripped
+    assert os.environ["EXISTING"] == "keep"    # existing var not overridden
+
+
+def test_load_env_value_keeps_specials_and_equals(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("PW=.!r6ZY=s47FW\n", encoding="utf-8")   # '=' inside value
+    monkeypatch.delenv("PW", raising=False)
+    load_env(str(env))
+    assert os.environ["PW"] == ".!r6ZY=s47FW"   # split on first '=' only

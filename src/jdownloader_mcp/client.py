@@ -607,3 +607,38 @@ def _device_names(jd: Any) -> list[str]:
         return [d.get("name") for d in (jd.list_devices() or [])]
     except MYJDException:
         return []
+
+
+def load_env(path: str | None = None) -> None:
+    """Minimal stdlib .env loader: KEY=VALUE lines -> os.environ, without
+    overriding existing vars. Skips blanks/comments, strips one layer of matching
+    surrounding quotes. Not a full dotenv implementation — enough for this
+    project's simple .env, and keeps the dependency list to essentials.
+    """
+    import os
+
+    if path is None:
+        d = os.getcwd()
+        while True:
+            cand = os.path.join(d, ".env")
+            if os.path.isfile(cand):
+                path = cand
+                break
+            parent = os.path.dirname(d)
+            if parent == d:
+                return  # no .env found upward; rely on the real environment
+            d = parent
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, val = line.partition("=")
+                key, val = key.strip(), val.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+                    val = val[1:-1]
+                if key:
+                    os.environ.setdefault(key, val)
+    except FileNotFoundError:
+        pass

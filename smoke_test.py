@@ -18,9 +18,7 @@ import sys
 import tempfile
 import time
 
-from dotenv import load_dotenv
-
-from jdownloader_mcp.client import JDClient, JDError
+from jdownloader_mcp.client import JDClient, JDError, load_env
 
 TEST_URL = os.environ.get(
     "TEST_URL",
@@ -37,7 +35,7 @@ def _find_package(packages, name_hint):
 
 
 def main() -> int:
-    load_dotenv()
+    load_env()
     if not all(os.environ.get(k) for k in
                ("MYJD_EMAIL", "MYJD_PASSWORD", "MYJD_DEVICE")):
         print("SKIP: set MYJD_EMAIL / MYJD_PASSWORD / MYJD_DEVICE to run the "
