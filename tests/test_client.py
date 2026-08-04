@@ -127,6 +127,26 @@ def test_network_error_during_connect_becomes_jderror():
     assert "Could not connect" in str(ei.value)
 
 
+def test_direct_mode_uses_direct_connect():
+    device = MagicMock(name="device")
+    jd = MagicMock(name="jd")
+    jd.direct_connect.return_value = True
+    jd.get_device.return_value = device
+    client = JDClient(mode="direct", direct_ip="127.0.0.1", direct_port=3128,
+                      connector=MagicMock(return_value=jd))
+    assert client.connect() is device
+    jd.direct_connect.assert_called_once_with("127.0.0.1", 3128)
+    jd.connect.assert_not_called()          # no cloud handshake in direct mode
+
+
+def test_direct_mode_failure_raises_jderror():
+    jd = MagicMock()
+    jd.direct_connect.return_value = False   # RemoteAPI ping failed
+    client = JDClient(mode="direct", connector=MagicMock(return_value=jd))
+    with pytest.raises(JDError):
+        client.connect()
+
+
 # --- add ---------------------------------------------------------------------
 def test_add_links_builds_params_dict():
     client, jd, device = make_client()
@@ -812,6 +832,25 @@ def test_monitor_signature_ignores_progress_but_tracks_status():
     device.downloads.query_links.return_value = base + [
         {"finished": False, "enabled": True, "status": "File not found"}]
     assert client.monitor()["signature"] != sig1  # new 'error' bucket: change
+
+
+def test_wait_for_change_returns_on_change(monkeypatch):
+    client, jd, device = make_client()
+    # baseline "aaa"; monitor now reports "bbb" -> changed immediately
+    monkeypatch.setattr(client, "monitor",
+                        lambda: {"signature": "bbb", "state": "RUNNING"})
+    out = client.wait_for_change(since="aaa", timeout_s=10, poll_s=5)
+    assert out["changed"] is True
+    assert out["snapshot"]["signature"] == "bbb"
+
+
+def test_wait_for_change_times_out_when_stable(monkeypatch):
+    client, jd, device = make_client()
+    monkeypatch.setattr(client, "monitor", lambda: {"signature": "same"})
+    monkeypatch.setattr("jdownloader_mcp.client.time.monotonic", lambda: 10 ** 9)
+    monkeypatch.setattr("jdownloader_mcp.client.time.sleep", lambda *_: None)
+    out = client.wait_for_change(since="same", timeout_s=0, poll_s=5)
+    assert out["changed"] is False and out["timed_out"] is True
 
 
 def test_diagnose_queue_aggregates():

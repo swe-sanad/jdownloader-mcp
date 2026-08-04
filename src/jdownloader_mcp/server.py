@@ -36,19 +36,29 @@ _client: JDClient | None = None
 def _get_client() -> JDClient:
     global _client
     if _client is None:
-        email = os.environ.get("MYJD_EMAIL")
-        password = os.environ.get("MYJD_PASSWORD")
-        device = os.environ.get("MYJD_DEVICE")
-        missing = [k for k, v in
-                   {"MYJD_EMAIL": email, "MYJD_PASSWORD": password,
-                    "MYJD_DEVICE": device}.items() if not v]
-        if missing:
-            raise JDError(
-                "Missing env var(s): " + ", ".join(missing)
-                + ". Set them (e.g. in .env) to your My.JDownloader login and "
-                "the JDownloader device name."
+        mode = (os.environ.get("MYJD_CONNECT_MODE") or "relay").lower()
+        if mode == "direct":
+            # Local RemoteAPI — no My.JDownloader account needed.
+            _client = JDClient(
+                mode="direct",
+                direct_ip=os.environ.get("MYJD_DIRECT_IP") or "127.0.0.1",
+                direct_port=int(os.environ.get("MYJD_DIRECT_PORT") or "3128"),
             )
-        _client = JDClient(email, password, device)
+        else:
+            email = os.environ.get("MYJD_EMAIL")
+            password = os.environ.get("MYJD_PASSWORD")
+            device = os.environ.get("MYJD_DEVICE")
+            missing = [k for k, v in
+                       {"MYJD_EMAIL": email, "MYJD_PASSWORD": password,
+                        "MYJD_DEVICE": device}.items() if not v]
+            if missing:
+                raise JDError(
+                    "Missing env var(s): " + ", ".join(missing)
+                    + ". Set them (e.g. in .env) to your My.JDownloader login "
+                    "and the JDownloader device name. (Or set "
+                    "MYJD_CONNECT_MODE=direct for a local-only RemoteAPI "
+                    "connection.)")
+            _client = JDClient(email, password, device)
     return _client
 
 
@@ -395,6 +405,17 @@ def monitor() -> dict:
     blocked), the currently-active downloads with progress/speed/eta, and which
     hosts are blocked. The one call to watch a queue's health over time."""
     return _run(lambda: _get_client().monitor())
+
+
+@mcp.tool()
+def wait_for_change(since: str | None = None, timeout_s: int = 600,
+                    poll_s: int = 15) -> dict:
+    """Block (server-side) until the queue status changes, then return the new
+    monitor snapshot — or {changed: false, timed_out: true} after timeout_s.
+    The MCP polls internally, so you spend NO tokens while waiting and only get
+    woken on a real change. Pass `since` = the last signature you saw; omit to
+    baseline on the current state. Call again after a timeout to keep waiting."""
+    return _run(lambda: _get_client().wait_for_change(since, timeout_s, poll_s))
 
 
 @mcp.tool()

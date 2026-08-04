@@ -60,17 +60,23 @@ class JDClient:
 
     def __init__(
         self,
-        email: str,
-        password: str,
-        device_name: str,
+        email: str = "",
+        password: str = "",
+        device_name: str = "",
         connector: Any = myjdapi.Myjdapi,
         timeout: int = 20,
+        mode: str = "relay",
+        direct_ip: str = "127.0.0.1",
+        direct_port: int = 3128,
     ) -> None:
         self._email = email
         self._password = password
         self._device_name = device_name
         self._connector = connector
         self._timeout = timeout
+        self._mode = mode              # "relay" (My.JDownloader) | "direct" (local RemoteAPI)
+        self._direct_ip = direct_ip
+        self._direct_port = direct_port
         self._jd: Any = None
         self._device: Any = None
 
@@ -84,9 +90,21 @@ class JDClient:
         # renames it this just no-ops back to the 3s default.
         setattr(jd, "_Myjdapi__timeout", self._timeout)
         try:
-            jd.connect(self._email, self._password)
-            jd.update_devices()
-            device = jd.get_device(device_name=self._device_name)
+            if self._mode == "direct":
+                # Pure-local: JDownloader's built-in RemoteAPI, no cloud relay.
+                # Must be enabled in JD (Settings > Advanced Settings > "RemoteAPI"
+                # / "Deprecated API"); LAN-only, unauthenticated.
+                if not jd.direct_connect(self._direct_ip, self._direct_port):
+                    raise JDError(
+                        f"Direct connect to {self._direct_ip}:{self._direct_port} "
+                        "failed. Enable JDownloader's RemoteAPI (Settings > "
+                        "Advanced Settings > search 'RemoteAPI' / 'Deprecated') "
+                        "and confirm the port.")
+                device = jd.get_device(device_name=self._direct_ip)
+            else:
+                jd.connect(self._email, self._password)
+                jd.update_devices()
+                device = jd.get_device(device_name=self._device_name)
         except MYJDDeviceNotFoundException as exc:
             names = _device_names(jd)
             raise JDError(
@@ -653,6 +671,31 @@ class JDClient:
             "dialogs_pending": dialogs,
             "signature": hashlib.md5(sig_src.encode()).hexdigest()[:12],
         }
+
+    def wait_for_change(self, since: str | None = None, timeout_s: int = 600,
+                        poll_s: int = 15) -> dict:
+        """Block until the queue's monitor() signature changes, then return the
+        new snapshot — or return {"changed": False, "timed_out": True} after
+        timeout_s. The MCP does the polling server-side, so the caller spends no
+        tokens while waiting; it only gets a result when something actually
+        changed (a status bucket shifts, a new blocked host, a captcha/dialog).
+
+        `since`: the signature you last saw (from a prior monitor()/wait_for_change).
+        Omit it to baseline on the current state and wait for the NEXT change.
+        `timeout_s` is capped at 3600; the MCP client may enforce a shorter
+        tool-call limit, in which case just call again to keep waiting.
+        """
+        deadline = time.monotonic() + min(max(int(timeout_s), 0), 3600)
+        poll = max(int(poll_s), 5)
+        base = since if since is not None else self.monitor()["signature"]
+        while True:
+            snap = self.monitor()
+            if snap["signature"] != base:
+                return {"changed": True, "snapshot": snap}
+            if time.monotonic() >= deadline:
+                return {"changed": False, "timed_out": True,
+                        "signature": snap["signature"], "snapshot": snap}
+            time.sleep(poll)
 
     def diagnose_queue(self, top: int = 15) -> dict:
         """One-shot health summary of the download queue: totals, and the
