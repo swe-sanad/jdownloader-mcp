@@ -752,6 +752,47 @@ def test_clean_downloads_unknown_raises():
         client.clean_downloads("bogus")
 
 
+@pytest.mark.parametrize("link,cat", [
+    ({"finished": True}, "done"),
+    ({"finished": False, "enabled": False}, "stopped"),
+    ({"finished": False, "enabled": True, "running": True}, "downloading"),
+    ({"finished": False, "enabled": True, "speed": 500}, "downloading"),
+    ({"finished": False, "enabled": True, "status": "File not found"}, "error"),
+    ({"finished": False, "enabled": True,
+      "status": "Try restarting this link (plugin outdated?)"}, "blocked"),
+    ({"finished": False, "enabled": True, "status": ""}, "pending"),
+])
+def test_download_category(link, cat):
+    from jdownloader_mcp.client import _download_category
+    assert _download_category(link) == cat
+
+
+def test_monitor_buckets_counts_and_active():
+    client, jd, device = make_client()
+    device.toolbar.get_status.return_value = {"state": "RUNNING", "speed": 700}
+    device.update.is_update_available.return_value = False
+    device.downloads.query_links.return_value = [
+        {"finished": True},                                        # done
+        {"finished": False, "enabled": False},                     # stopped
+        {"finished": False, "enabled": True, "running": True,
+         "name": "x", "host": "h", "bytesLoaded": 5, "bytesTotal": 10,
+         "speed": 700, "eta": 3},                                  # downloading
+        {"finished": False, "enabled": True, "status": "File not found"},  # error
+        {"finished": False, "enabled": True, "host": "tiktok.com",
+         "status": "Try restarting this link (plugin outdated?)"},  # blocked
+        {"finished": False, "enabled": True, "status": ""},        # pending
+    ]
+    device.captcha.list.return_value = []
+    device.dialogs.list.return_value = []
+    out = client.monitor()
+    assert out["counts"] == {"downloading": 1, "pending": 1, "done": 1,
+                             "stopped": 1, "error": 1, "blocked": 1}
+    assert out["active"][0]["progress_pct"] == 50.0
+    assert out["active"][0]["speed_bps"] == 700
+    assert out["blocked_by_host"] == {"tiktok.com": 1}
+    assert out["speed_bps"] == 700
+
+
 def test_diagnose_queue_aggregates():
     client, jd, device = make_client()
     device.downloads.query_packages.return_value = [

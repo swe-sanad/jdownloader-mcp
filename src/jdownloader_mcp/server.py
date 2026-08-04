@@ -389,6 +389,15 @@ def clean_downloads(what: str = "finished") -> dict:
 
 
 @mcp.tool()
+def monitor() -> dict:
+    """Live monitoring snapshot for polling: overall state + speed, download
+    counts bucketed by category (downloading / pending / done / stopped / error /
+    blocked), the currently-active downloads with progress/speed/eta, and which
+    hosts are blocked. The one call to watch a queue's health over time."""
+    return _run(lambda: _get_client().monitor())
+
+
+@mcp.tool()
 def diagnose_queue() -> dict:
     """One-shot health summary of the download queue: totals, unfinished links
     bucketed by status and host, and pending captcha/dialog counts. The fast way

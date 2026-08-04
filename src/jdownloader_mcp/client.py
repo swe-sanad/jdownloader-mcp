@@ -605,6 +605,40 @@ class JDClient:
                    "REMOVE_LINKS_ONLY", "ALL", [], [])
         return {"cleaned": what}
 
+    def monitor(self, active_limit: int = 15) -> dict:
+        """Live snapshot for polling: overall state + speed, download counts
+        bucketed into downloading / pending / done / stopped / error / blocked,
+        the currently-active downloads (progress/speed/eta), and which hosts are
+        blocked. One call to watch a queue's health over time."""
+        st = self.status()
+        links = self._call("downloads", "query_links", [{
+            "status": True, "finished": True, "host": True, "enabled": True,
+            "running": True, "speed": True, "bytesLoaded": True,
+            "bytesTotal": True, "eta": True, "maxResults": -1}]) or []
+        counts: Counter = Counter()
+        blocked_hosts: Counter = Counter()
+        active = []
+        for l in links:
+            cat = _download_category(l)
+            counts[cat] += 1
+            if cat == "blocked":
+                blocked_hosts[str(l.get("host", ""))] += 1
+            elif cat == "downloading" and len(active) < active_limit:
+                active.append({
+                    "name": l.get("name"), "host": l.get("host"),
+                    "progress_pct": _pct(l.get("bytesLoaded"), l.get("bytesTotal")),
+                    "speed_bps": l.get("speed"), "eta_s": l.get("eta")})
+        return {
+            "state": st["state"], "speed_bps": st["speed_bps"],
+            "counts": {k: counts.get(k, 0) for k in
+                       ("downloading", "pending", "done", "stopped",
+                        "error", "blocked")},
+            "active": active,
+            "blocked_by_host": dict(blocked_hosts.most_common(8)),
+            "captchas_pending": len(self._call("captcha", "list") or []),
+            "dialogs_pending": len(self._call("dialogs", "list") or []),
+        }
+
     def diagnose_queue(self, top: int = 15) -> dict:
         """One-shot health summary of the download queue: totals, and the
         unfinished links bucketed by status and by host, plus pending captcha/
@@ -766,6 +800,26 @@ class JDClient:
             # These config keys are guessed; None may mean "unset" OR "wrong key".
             "custom_path_keys_unverified": True,
         }
+
+
+def _download_category(l: dict) -> str:
+    """Bucket a JD download link into a human status category:
+    done | stopped | downloading | error | blocked | pending."""
+    if l.get("finished"):
+        return "done"          # 100% / completed
+    if not l.get("enabled"):
+        return "stopped"       # disabled / parked
+    if l.get("running") or (l.get("speed") or 0) > 0:
+        return "downloading"
+    s = str(l.get("status", "")).lower()
+    if any(k in s for k in ("not found", "error", "fatal", "forbidden",
+                            "offline")):
+        return "error"
+    if any(k in s for k in ("captcha", "bot", "blocked", "plugin outdated",
+                            "wait", "limit reached", "temp. unavailable",
+                            "premature")):
+        return "blocked"
+    return "pending"           # idle / queued
 
 
 def _stage_ns(stage: str) -> str:
